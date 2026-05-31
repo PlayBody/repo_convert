@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import http.client
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -32,7 +33,7 @@ class OllamaSettings:
     cache_file: Path | None = None
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
     rewrite_in_dry_run: bool = False
-    fallback_on_error: bool = False
+    fallback_on_error: bool = True
 
     @property
     def generate_url(self) -> str:
@@ -97,11 +98,11 @@ class MessageRewriter:
 
         try:
             rewritten = self._call_ollama(message)
-        except OllamaError:
-            if self.settings.fallback_on_error:
-                self.stats["fallback"] += 1
-                return message
-            raise
+        except Exception:
+            if not self.settings.fallback_on_error:
+                raise
+            self.stats["fallback"] += 1
+            return message
 
         self._cache[message] = rewritten
         self.stats["rewritten"] += 1
@@ -138,7 +139,13 @@ class MessageRewriter:
                 timeout=self.settings.timeout_seconds,
             ) as response:
                 body = json.loads(response.read().decode("utf-8"))
-        except urllib.error.URLError as exc:
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            ConnectionError,
+            http.client.HTTPException,
+            json.JSONDecodeError,
+        ) as exc:
             raise OllamaError(
                 f"Ollama request failed for model '{self.settings.model}': {exc}"
             ) from exc

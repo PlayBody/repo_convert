@@ -30,11 +30,13 @@
     "licenses/",
     "images/",
     "examples/",
-    "changelog/"
+    "changelog/",
+    ".github/"
   ],
   "preserve_commit_dates": true,
   "skip_empty_commits": true,
   "skip_merge_commits": true,
+  "remove_comments": true,
   "ollama": {
     "enabled": true,
     "base_url": "http://localhost:11434",
@@ -42,6 +44,6 @@
     "timeout_seconds": 120,
     "cache_file": "../.cache/hertz-to-suranzu-messages.json",
     "rewrite_in_dry_run": false,
-    "fallback_on_error": false
+    "fallback_on_error": true
   }
 }

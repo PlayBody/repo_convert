@@ -23,6 +23,7 @@ class Config:
     preserve_commit_dates: bool = True
     skip_empty_commits: bool = True
     skip_merge_commits: bool = True
+    remove_comments: bool = False
     ollama: OllamaSettings | None = None
 
     @classmethod
@@ -62,7 +63,7 @@ class Config:
                 cache_file=cache_path,
                 system_prompt=ollama_data.get("system_prompt", DEFAULT_SYSTEM_PROMPT),
                 rewrite_in_dry_run=ollama_data.get("rewrite_in_dry_run", False),
-                fallback_on_error=ollama_data.get("fallback_on_error", False),
+                fallback_on_error=ollama_data.get("fallback_on_error", True),
             )
 
         return cls(
@@ -77,5 +78,6 @@ class Config:
             preserve_commit_dates=data.get("preserve_commit_dates", True),
             skip_empty_commits=data.get("skip_empty_commits", True),
             skip_merge_commits=data.get("skip_merge_commits", True),
+            remove_comments=data.get("remove_comments", False),
             ollama=ollama_settings,
         )

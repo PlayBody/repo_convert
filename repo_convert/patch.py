@@ -1,6 +1,16 @@
 from __future__ import annotations
 
 import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+from repo_convert.comments import strip_comments_from_file
+from repo_convert.git import (
+    get_commit_patch,
+    list_changed_paths,
+    read_file_at_commit,
+)
 
 
 DIFF_GIT_RE = re.compile(r"^diff --git ", re.MULTILINE)
@@ -38,10 +48,17 @@ def _file_paths(section: str) -> list[str]:
     return paths
 
 
+def _normalize_excluded_path(path: str) -> str:
+    normalized = path.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized.lower()
+
+
 def _matches_excluded_path(path: str, exclude_globs: list[str]) -> bool:
-    normalized = path.replace("\\", "/").lstrip("./").lower()
+    normalized = _normalize_excluded_path(path)
     for pattern in exclude_globs:
-        glob = pattern.replace("\\", "/").lower()
+        glob = _normalize_excluded_path(pattern)
 
         if glob.startswith("*."):
             if normalized.endswith(glob[1:]):
@@ -105,3 +122,231 @@ def transform_patch(
         else:
             sections.append(apply_replacements(section, replacements))
     return "".join(sections)
+
+
+def prepare_commit_patch(
+    repo: Path,
+    commit: str,
+    base_commit: str | None,
+    exclude_args: list[str],
+    replacements: list[tuple[str, str]],
+    exclude_globs: list[str],
+    *,
+    remove_comments: bool = False,
+) -> str:
+    raw_patch = get_commit_patch(repo, commit, base_commit, exclude_args)
+    if not remove_comments:
+        return transform_patch(raw_patch, replacements, exclude_globs)
+
+    return build_comment_aware_patch(
+        repo,
+        commit,
+        base_commit,
+        exclude_args,
+        replacements,
+        exclude_globs,
+        raw_patch,
+    )
+
+
+def build_comment_aware_patch(
+    repo: Path,
+    commit: str,
+    base_commit: str | None,
+    exclude_args: list[str],
+    replacements: list[tuple[str, str]],
+    exclude_globs: list[str],
+    raw_patch: str,
+) -> str:
+    filtered_raw = filter_patch(raw_patch, exclude_globs)
+    raw_sections = {
+        _section_path(section): section
+        for section in split_patch_sections(filtered_raw)
+        if _section_path(section)
+    }
+
+    sections: list[str] = []
+    for old_path, new_path in list_changed_paths(
+        repo, commit, base_commit, exclude_args
+    ):
+        rel_paths = {path for path in (old_path, new_path) if path}
+        if any(_matches_excluded_path(path, exclude_globs) for path in rel_paths):
+            continue
+
+        if old_path and new_path and old_path != new_path:
+            sections.extend(
+                _build_file_diffs(
+                    repo,
+                    base_commit,
+                    commit,
+                    old_path,
+                    old_path,
+                    None,
+                    replacements,
+                    raw_sections,
+                )
+            )
+            sections.extend(
+                _build_file_diffs(
+                    repo,
+                    base_commit,
+                    commit,
+                    new_path,
+                    None,
+                    new_path,
+                    replacements,
+                    raw_sections,
+                )
+            )
+            continue
+
+        output_path = new_path or old_path
+        if not output_path:
+            continue
+
+        read_old = old_path or output_path
+        read_new = new_path or output_path
+        sections.extend(
+            _build_file_diffs(
+                repo,
+                base_commit,
+                commit,
+                output_path,
+                read_old if base_commit else None,
+                read_new,
+                replacements,
+                raw_sections,
+            )
+        )
+
+    return "".join(sections)
+
+
+def _build_file_diffs(
+    repo: Path,
+    base_commit: str | None,
+    commit: str,
+    diff_path: str,
+    old_read_path: str | None,
+    new_read_path: str | None,
+    replacements: list[tuple[str, str]],
+    raw_sections: dict[str, str],
+) -> list[str]:
+    old_blob = (
+        read_file_at_commit(repo, base_commit, old_read_path)
+        if base_commit and old_read_path
+        else None
+    )
+    new_blob = (
+        read_file_at_commit(repo, commit, new_read_path)
+        if new_read_path
+        else None
+    )
+
+    if _is_binary_blob(old_blob) or _is_binary_blob(new_blob):
+        section = raw_sections.get(diff_path)
+        if section:
+            return [apply_replacements(section, replacements)]
+        return []
+
+    old_text = _transform_file_text(
+        old_blob,
+        old_read_path or diff_path,
+        replacements,
+    )
+    new_text = _transform_file_text(
+        new_blob,
+        new_read_path or diff_path,
+        replacements,
+    )
+    section = _unified_diff(diff_path, old_text, new_text)
+    return [section] if section else []
+
+
+def _section_path(section: str) -> str | None:
+    for line in section.splitlines():
+        if line.startswith("diff --git "):
+            parts = line.split()
+            if len(parts) >= 4:
+                return parts[3][2:]
+    return None
+
+
+def _is_binary_blob(data: bytes | None) -> bool:
+    if not data:
+        return False
+    return b"\0" in data[:8192]
+
+
+def _transform_file_text(
+    data: bytes | None,
+    rel_path: str,
+    replacements: list[tuple[str, str]],
+) -> str:
+    if data is None:
+        return ""
+    text = data.decode("utf-8", errors="replace")
+    text = apply_replacements(text, replacements)
+    return strip_comments_from_file(text, rel_path)
+
+
+def _unified_diff(rel_path: str, old_text: str, new_text: str) -> str:
+    if old_text == new_text:
+        return ""
+
+    is_new = not old_text and bool(new_text)
+    is_deleted = bool(old_text) and not new_text
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp = Path(tmp_dir)
+        old_file = tmp / "old" / rel_path
+        new_file = tmp / "new" / rel_path
+        old_file.parent.mkdir(parents=True, exist_ok=True)
+        new_file.parent.mkdir(parents=True, exist_ok=True)
+        old_file.write_text(old_text, encoding="utf-8", newline="\n")
+        new_file.write_text(new_text, encoding="utf-8", newline="\n")
+
+        if is_new:
+            left, right = "/dev/null", str(new_file)
+        elif is_deleted:
+            left, right = str(old_file), "/dev/null"
+        else:
+            left, right = str(old_file), str(new_file)
+
+        result = subprocess.run(
+            ["git", "diff", "--no-index", "--patch", left, right],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+
+    return _normalize_git_diff_output(result.stdout, rel_path)
+
+
+def _normalize_git_diff_output(diff_body: str, rel_path: str) -> str:
+    if not diff_body.strip():
+        return ""
+
+    normalized_lines: list[str] = []
+    for line in diff_body.splitlines(keepends=True):
+        if line.startswith("diff --git "):
+            normalized_lines.append(f"diff --git a/{rel_path} b/{rel_path}\n")
+            continue
+        if line.startswith("--- "):
+            normalized_lines.append(
+                f"--- /dev/null\n"
+                if "/dev/null" in line
+                else f"--- a/{rel_path}\n"
+            )
+            continue
+        if line.startswith("+++ "):
+            normalized_lines.append(
+                f"+++ /dev/null\n"
+                if "/dev/null" in line
+                else f"+++ b/{rel_path}\n"
+            )
+            continue
+        normalized_lines.append(line)
+
+    return "".join(normalized_lines)

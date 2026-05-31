@@ -99,7 +99,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if not args.dry_run:
-        converter.prepare_target(force=args.force)
+        target = config.target_repo
+        resuming = (
+            args.start_at > 0
+            and target.exists()
+            and (target / ".git").exists()
+        )
+        if not resuming:
+            converter.prepare_target(force=args.force)
 
     try:
         stats = converter.convert(
