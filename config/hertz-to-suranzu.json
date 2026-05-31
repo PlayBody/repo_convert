@@ -1,0 +1,47 @@
+{
+  "source_repo": "../repos/hertz",
+  "target_repo": "../repos/suranzu",
+  "author": {
+    "name": "Playbody",
+    "email": "playbody2021@gmail.com"
+  },
+  "replacements": [
+    {
+      "old": "github.com/cloudwego/hertz",
+      "new": "github.com/yourorg/suranzu"
+    },
+    {
+      "old": "HERTZ",
+      "new": "SURANZU"
+    },
+    {
+      "old": "Hertz",
+      "new": "Suranzu"
+    },
+    {
+      "old": "hertz",
+      "new": "suranzu"
+    }
+  ],
+  "exclude_globs": [
+    "*.md",
+    "LICENSE",
+    ".licenserc.yaml",
+    "licenses/",
+    "images/",
+    "examples/",
+    "changelog/"
+  ],
+  "preserve_commit_dates": true,
+  "skip_empty_commits": true,
+  "skip_merge_commits": true,
+  "ollama": {
+    "enabled": false,
+    "base_url": "http://localhost:11434",
+    "model": "llama3.2",
+    "timeout_seconds": 120,
+    "cache_file": "../.cache/hertz-to-suranzu-messages.json",
+    "rewrite_in_dry_run": false,
+    "fallback_on_error": false
+  }
+}
