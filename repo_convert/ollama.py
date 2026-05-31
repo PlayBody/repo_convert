@@ -15,7 +15,7 @@ Rules:
 - Keep conventional commit format when present (feat:, fix:, refactor:, etc.).
 - Preserve the meaning and scope of the original message.
 - Do not add explanations, quotes, markdown, or prefixes like "Rewritten:".
-- Keep PR/issue numbers like (#1234) when they appear in the original.
+- Remove PR/issue numbers like (#1234) when they appear in the original.
 - Use clear, professional English."""
 
 
