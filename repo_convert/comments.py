@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import PurePosixPath
 
 
@@ -9,7 +10,6 @@ C_STYLE_EXTENSIONS = {
     ".cpp",
     ".cs",
     ".cxx",
-    ".go",
     ".h",
     ".hh",
     ".hpp",
@@ -29,6 +29,14 @@ C_STYLE_EXTENSIONS = {
     ".ts",
     ".tsx",
 }
+
+JS_TS_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".mts", ".cts"}
+RUST_EXTENSIONS = {".rs"}
+KOTLIN_EXTENSIONS = {".kt", ".kts"}
+SWIFT_EXTENSIONS = {".swift"}
+SCALA_EXTENSIONS = {".scala"}
+CS_EXTENSIONS = {".cs"}
+CPP_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}
 
 HASH_STYLE_EXTENSIONS = {
     ".bash",
@@ -69,10 +77,18 @@ def strip_comments_from_file(content: str, filepath: str) -> str:
         return content
 
     lines = content.splitlines(keepends=True)
-    if mode == "c":
-        stripped = _strip_c_style_lines(lines)
+    if mode == "go":
+        stripped = _strip_go_lines(lines)
+    elif mode == "c":
+        stripped = _strip_c_style_lines(
+            lines,
+            preserve_line=lambda stripped: _preserve_c_style_line(filepath, stripped),
+        )
     elif mode == "hash":
-        stripped = _strip_hash_style_lines(lines)
+        stripped = _strip_hash_style_lines(
+            lines,
+            preserve_line=lambda stripped: _preserve_hash_line(filepath, stripped),
+        )
     elif mode == "html":
         stripped = _strip_html_style_lines(lines)
     elif mode == "sql":
@@ -91,6 +107,8 @@ def _comment_mode_for_path(filepath: str) -> str | None:
     suffix = path.suffix.lower()
     name = path.name.lower()
 
+    if suffix == ".go":
+        return "go"
     if suffix in C_STYLE_EXTENSIONS:
         return "c"
     if suffix in HASH_STYLE_EXTENSIONS or name in HASH_STYLE_NAMES:
@@ -104,7 +122,163 @@ def _comment_mode_for_path(filepath: str) -> str | None:
     return None
 
 
-def _strip_c_style_lines(lines: list[str]) -> list[str]:
+def _preserve_c_style_line(filepath: str, stripped: str) -> bool:
+    suffix = PurePosixPath(filepath.replace("\\", "/")).suffix.lower()
+    if suffix in JS_TS_EXTENSIONS:
+        return _is_js_ts_directive_line(stripped)
+    if suffix in RUST_EXTENSIONS:
+        return _is_rust_directive_line(stripped)
+    if suffix in KOTLIN_EXTENSIONS:
+        return _is_kotlin_directive_line(stripped)
+    if suffix in SWIFT_EXTENSIONS:
+        return _is_swift_directive_line(stripped)
+    if suffix in SCALA_EXTENSIONS:
+        return _is_scala_directive_line(stripped)
+    if suffix in CS_EXTENSIONS:
+        return _is_csharp_directive_line(stripped)
+    if suffix in CPP_EXTENSIONS:
+        return _is_cpp_directive_line(stripped)
+    return False
+
+
+def _preserve_hash_line(filepath: str, stripped: str) -> bool:
+    if stripped.startswith("#!"):
+        return True
+
+    path = PurePosixPath(filepath.replace("\\", "/"))
+    suffix = path.suffix.lower()
+    name = path.name.lower()
+    lower = stripped.lower()
+
+    common = (
+        "# region",
+        "# endregion",
+        "# fmt:",
+        "# isort:",
+    )
+    if lower.startswith(common):
+        return True
+
+    if suffix in {".py", ".pyi", ".pyw"}:
+        return lower.startswith(
+            (
+                "# type:",
+                "# type ",
+                "# noqa",
+                "# pragma:",
+                "# pylint:",
+                "# pyright:",
+                "# mypy:",
+                "# coding:",
+                "# -*- coding:",
+            )
+        )
+
+    if suffix in {".sh", ".bash", ".zsh"} or name == "dockerfile":
+        return lower.startswith("# shellcheck")
+
+    if suffix == ".rb":
+        return lower.startswith(
+            (
+                "# frozen_string_literal:",
+                "# encoding:",
+                "# warn_indent:",
+            )
+        )
+
+    if suffix == ".r":
+        return lower.startswith("# nocov")
+
+    if suffix == ".pl":
+        return lower.startswith("# pragma")
+
+    return False
+
+
+def _is_go_directive_line(stripped: str) -> bool:
+    if stripped.startswith("//go:"):
+        return True
+    if stripped.startswith("// +build"):
+        return True
+    if stripped.startswith("//line "):
+        return True
+    return False
+
+
+def _is_js_ts_directive_line(stripped: str) -> bool:
+    if stripped.startswith("/// <reference"):
+        return True
+    if stripped.startswith("//@ts-"):
+        return True
+    if stripped.startswith("// @ts-"):
+        return True
+    if stripped.startswith("// eslint-") or stripped.startswith("// eslint "):
+        return True
+    if stripped.startswith("// #region") or stripped.startswith("// #endregion"):
+        return True
+    return False
+
+
+def _is_rust_directive_line(stripped: str) -> bool:
+    lower = stripped.lower()
+    if lower.startswith("// @generated"):
+        return True
+    if lower.startswith("// this file is @generated"):
+        return True
+    if lower.startswith("// rustfmt"):
+        return True
+    if lower.startswith("// clippy::"):
+        return True
+    return False
+
+
+def _is_kotlin_directive_line(stripped: str) -> bool:
+    lower = stripped.lower()
+    if lower.startswith("// @file:"):
+        return True
+    if lower.startswith("//region") or lower.startswith("//endregion"):
+        return True
+    return False
+
+
+def _is_swift_directive_line(stripped: str) -> bool:
+    return stripped.lower().startswith("// swiftlint:")
+
+
+def _is_scala_directive_line(stripped: str) -> bool:
+    lower = stripped.lower()
+    return lower.startswith("// scalastyle:") or lower.startswith("// scalafix:")
+
+
+def _is_csharp_directive_line(stripped: str) -> bool:
+    lower = stripped.lower()
+    return lower.startswith("// #region") or lower.startswith("// #endregion")
+
+
+def _is_cpp_directive_line(stripped: str) -> bool:
+    if "NOLINT" in stripped:
+        return True
+    if stripped.startswith("// clang-format"):
+        return True
+    return False
+
+
+def _is_lua_directive_line(stripped: str) -> bool:
+    return stripped.lower().startswith("-- luacheck:")
+
+
+def _strip_go_lines(lines: list[str]) -> list[str]:
+    return _strip_c_style_lines(
+        lines,
+        preserve_line=_is_go_directive_line,
+    )
+
+
+def _strip_c_style_lines(
+    lines: list[str],
+    *,
+    preserve_line: Callable[[str], bool] | None = None,
+) -> list[str]:
     result: list[str] = []
     in_block = False
 
@@ -123,6 +297,8 @@ def _strip_c_style_lines(lines: list[str]) -> list[str]:
             continue
 
         if stripped.startswith("//"):
+            if preserve_line and preserve_line(stripped):
+                result.append(line)
             continue
 
         if stripped.startswith("/*"):
@@ -140,7 +316,11 @@ def _strip_c_style_lines(lines: list[str]) -> list[str]:
     return result
 
 
-def _strip_hash_style_lines(lines: list[str]) -> list[str]:
+def _strip_hash_style_lines(
+    lines: list[str],
+    *,
+    preserve_line: Callable[[str], bool] | None = None,
+) -> list[str]:
     result: list[str] = []
     docstring_quote: str | None = None
 
@@ -155,11 +335,9 @@ def _strip_hash_style_lines(lines: list[str]) -> list[str]:
             result.append(line)
             continue
 
-        if stripped.startswith("#!"):
-            result.append(line)
-            continue
-
         if stripped.startswith("#"):
+            if preserve_line and preserve_line(stripped):
+                result.append(line)
             continue
 
         for quote in ('"""', "'''"):
@@ -260,6 +438,8 @@ def _strip_lua_lines(lines: list[str]) -> list[str]:
             continue
 
         if stripped.startswith("--") and not stripped.startswith("---"):
+            if _is_lua_directive_line(stripped):
+                result.append(line)
             continue
 
         if stripped.startswith("/*"):

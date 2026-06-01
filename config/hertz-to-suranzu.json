@@ -11,7 +11,15 @@
       "new": "github.com/rampage/suranzu"
     },
     {
+      "old": "/Foo/Bar/go/src/github.com/cloudwego",
+      "new": "/Foo/Bar/go/src/github.com/rampage"
+    },
+    {
       "old": "HERTZ",
+      "new": "SURANZU"
+    },
+    {
+      "old": "HERtz",
       "new": "SURANZU"
     },
     {

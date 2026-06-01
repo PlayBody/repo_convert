@@ -1,0 +1,118 @@
+## Requirements
+
+- Python 3.10+
+- Git
+- [Ollama](https://ollama.com) (only if `ollama.enabled` is `true` in config)
+
+## Setup
+
+```bash
+cd /root/repo_convert
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+No `pip install` is required. The project uses the Python standard library only.
+
+## Quick start
+
+```bash
+cd /root/repo_convert
+source .venv/bin/activate
+
+# 1) Check config
+python convert.py config/hertz-to-suranzu.json --status
+
+# 2) Optional: test Ollama on one message
+python convert.py config/hertz-to-suranzu.json --test-ollama "feat: add middleware support"
+
+# 3) Optional: dry-run first 10 commits
+python convert.py config/hertz-to-suranzu.json --dry-run --limit 10
+
+# 4) Full conversion (deletes existing target repo)
+python convert.py config/hertz-to-suranzu.json --force
+```
+
+## Common commands
+
+| Task | Command |
+|------|---------|
+| Show config summary | `python convert.py config/hertz-to-suranzu.json --status` |
+| Test one commit message rewrite | `python convert.py config/hertz-to-suranzu.json --test-ollama "your message"` |
+| Dry run (no writes) | `python convert.py config/hertz-to-suranzu.json --dry-run` |
+| Dry run first N commits | `python convert.py config/hertz-to-suranzu.json --dry-run --limit 10` |
+| Full run from scratch | `python convert.py config/hertz-to-suranzu.json --force` |
+| Resume after failure at commit N | `python convert.py config/hertz-to-suranzu.json --start-at N` |
+
+Use `--start-at N` to skip the first `N` commits. Example: if it failed at `[155/568]`, resume with:
+
+```bash
+python convert.py config/hertz-to-suranzu.json --start-at 154
+```
+
+Do **not** use `--force` when resuming. It keeps the existing target repo.
+
+## Ollama setup
+
+Install and warm up the model before a long run:
+
+```bash
+ollama pull llama3.2:1b
+ollama run llama3.2:1b
+```
+
+If Ollama is slow or times out, the run continues using the replacement-only commit message when `fallback_on_error` is `true`.
+
+Restart Ollama if connections keep dropping:
+
+```bash
+sudo systemctl restart ollama
+```
+
+## Config file
+
+Example: `config/hertz-to-suranzu.json`
+
+| Option | Description |
+|--------|-------------|
+| `source_repo` | Source Git repo path |
+| `target_repo` | Output Git repo path |
+| `author` | New commit author name/email |
+| `replacements` | Text replacements applied to code and commit messages |
+| `exclude_globs` | Paths skipped during conversion |
+| `preserve_commit_dates` | Keep original commit dates |
+| `skip_merge_commits` | Skip merge commits in replay order |
+| `remove_comments` | Remove full-line / block comments (keeps functional directives: Go `//go:build`, TS `/// <reference>`, Python `# type:`, etc.) |
+| `ollama.enabled` | Enable AI commit message rewrite |
+| `ollama.model` | Ollama model name, for example `llama3.2:1b` |
+| `ollama.fallback_on_error` | Use replacement-only message if Ollama fails |
+| `ollama.cache_file` | Cache rewritten messages between runs |
+
+Paths in config are relative to the config file directory.
+
+## Recommended workflow
+
+```bash
+source .venv/bin/activate
+
+python convert.py config/hertz-to-suranzu.json --status
+python convert.py config/hertz-to-suranzu.json --test-ollama "feat: add routing"
+python convert.py config/hertz-to-suranzu.json --dry-run --limit 5
+python convert.py config/hertz-to-suranzu.json --force
+```
+
+## Preserved functional directives (`remove_comments: true`)
+
+| Language | Examples kept |
+|----------|----------------|
+| Go | `//go:build`, `//go:embed`, `// +build`, `//line` |
+| JS/TS | `/// <reference ...>`, `//@ts-nocheck`, `// eslint-...` |
+| Rust | `// @generated`, `// rustfmt...`, `// clippy::...` |
+| Python | `# type:`, `# noqa`, `# pragma:`, `# pylint:`, `# mypy:` |
+| Shell | `#!/bin/sh`, `# shellcheck ...` |
+| Ruby | `# frozen_string_literal:`, `# encoding:` |
+| Kotlin | `// @file:...`, `//region` |
+| C/C++ | `// NOLINT...`, `// clang-format...` |
+| Lua | `-- luacheck:...` |
+
+Inline comments (`code // note`) are always kept. Re-run with `--force` after changing comment rules.

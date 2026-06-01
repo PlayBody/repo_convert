@@ -4,3 +4,4 @@ __pycache__/
 *.patch
 .cache/
 repos/
+silver_tasks/
