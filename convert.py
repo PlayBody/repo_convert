@@ -117,12 +117,16 @@ def main(argv: list[str] | None = None) -> int:
     except OllamaError as exc:
         print(f"Ollama error: {exc}", file=sys.stderr)
         return 1
+    except GitError as exc:
+        print(f"Git error: {exc}", file=sys.stderr)
+        return 1
 
     print()
     print(
         "Done. "
         f"applied={stats['applied']} "
         f"skipped_empty={stats['skipped_empty']} "
+        f"merged_source={stats['merged_source_commits']} "
         f"failed={stats['failed']}"
     )
     if stats.get("messages_rewritten") or stats.get("messages_cached"):

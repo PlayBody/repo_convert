@@ -11,19 +11,45 @@ from repo_convert.ollama import DEFAULT_SYSTEM_PROMPT, OllamaSettings
 class Author:
     name: str
     email: str
+    weight: int = 1
+
+
+class WeightedAuthorPicker:
+    def __init__(self, authors: list[Author]) -> None:
+        if not authors:
+            raise ValueError("authors must not be empty")
+        self.authors = authors
+        self.total_weight = sum(author.weight for author in authors)
+        if self.total_weight <= 0:
+            raise ValueError("author weights must sum to a positive value")
+        self._counts = [0] * len(authors)
+
+    def pick(self) -> Author:
+        total_commits = sum(self._counts) + 1
+        best_index = 0
+        best_deficit = float("-inf")
+        for index, author in enumerate(self.authors):
+            expected = author.weight * total_commits / self.total_weight
+            deficit = expected - self._counts[index]
+            if deficit > best_deficit:
+                best_deficit = deficit
+                best_index = index
+        self._counts[best_index] += 1
+        return self.authors[best_index]
 
 
 @dataclass
 class Config:
     source_repo: Path
     target_repo: Path
-    author: Author
+    authors: list[Author]
     replacements: list[tuple[str, str]] = field(default_factory=list)
     exclude_globs: list[str] = field(default_factory=lambda: ["*.md"])
     preserve_commit_dates: bool = True
     skip_empty_commits: bool = True
     skip_merge_commits: bool = True
     remove_comments: bool = False
+    combine_commits_below_lines: int = 100
     ollama: OllamaSettings | None = None
 
     @classmethod
@@ -38,7 +64,7 @@ class Config:
         if not target.is_absolute():
             target = (root / target).resolve()
 
-        author_data = data["author"]
+        authors = _parse_authors(data)
         replacements = [
             (item["old"], item["new"])
             for item in data.get("replacements", [])
@@ -69,15 +95,40 @@ class Config:
         return cls(
             source_repo=source,
             target_repo=target,
-            author=Author(
-                name=author_data["name"],
-                email=author_data["email"],
-            ),
+            authors=authors,
             replacements=replacements,
             exclude_globs=data.get("exclude_globs", ["*.md"]),
             preserve_commit_dates=data.get("preserve_commit_dates", True),
             skip_empty_commits=data.get("skip_empty_commits", True),
             skip_merge_commits=data.get("skip_merge_commits", True),
             remove_comments=data.get("remove_comments", False),
+            combine_commits_below_lines=data.get("combine_commits_below_lines", 100),
             ollama=ollama_settings,
         )
+
+
+def _parse_authors(data: dict) -> list[Author]:
+    if "authors" in data:
+        authors_data = data["authors"]
+        if not authors_data:
+            raise ValueError("authors must contain at least one entry")
+        return [
+            Author(
+                name=item["name"],
+                email=item["email"],
+                weight=max(1, int(item.get("weight", 1))),
+            )
+            for item in authors_data
+        ]
+
+    if "author" in data:
+        author_data = data["author"]
+        return [
+            Author(
+                name=author_data["name"],
+                email=author_data["email"],
+                weight=max(1, int(author_data.get("weight", 1))),
+            )
+        ]
+
+    raise ValueError("Config must include authors (or legacy author)")

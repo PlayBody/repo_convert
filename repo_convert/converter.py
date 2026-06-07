@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import shutil
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from repo_convert.comments import strip_comments_from_file
-from repo_convert.config import Config
+from repo_convert.config import Author, Config, WeightedAuthorPicker
 from repo_convert.git import (
     GitError,
     apply_patch,
@@ -14,15 +15,29 @@ from repo_convert.git import (
     init_repo,
     list_commits,
     list_staged_files,
+    optimize_repo,
     stage_files,
 )
 from repo_convert.ollama import MessageRewriter, OllamaError
-from repo_convert.patch import apply_replacements, prepare_commit_patch
+from repo_convert.patch import (
+    apply_replacements,
+    count_patch_change_lines,
+    prepare_commit_patch,
+)
+
+
+@dataclass
+class _PendingBatch:
+    commits: list[str] = field(default_factory=list)
+    subjects: list[str] = field(default_factory=list)
+    author_dates: list[str] = field(default_factory=list)
+    line_count: int = 0
 
 
 class Converter:
     def __init__(self, config: Config) -> None:
         self.config = config
+        self.author_picker = WeightedAuthorPicker(config.authors)
         self.message_rewriter: MessageRewriter | None = None
         if config.ollama and config.ollama.enabled:
             self.message_rewriter = MessageRewriter(config.ollama)
@@ -33,6 +48,9 @@ class Converter:
             args.append(f":(exclude){pattern}")
         return args
 
+    def _pick_author(self) -> Author:
+        return self.author_picker.pick()
+
     def _transform_message(self, message: str, *, dry_run: bool = False) -> str:
         message = apply_replacements(message, self.config.replacements)
         if not self.message_rewriter:
@@ -40,6 +58,13 @@ class Converter:
         if dry_run and not self.config.ollama.rewrite_in_dry_run:
             return message
         return self.message_rewriter.rewrite(message)
+
+    def _combine_messages(self, subjects: list[str], *, dry_run: bool = False) -> str:
+        parts = [apply_replacements(subject, self.config.replacements) for subject in subjects]
+        if len(parts) == 1:
+            return self._transform_message(parts[0], dry_run=dry_run)
+        combined = "\n\n".join(parts)
+        return self._transform_message(combined, dry_run=dry_run)
 
     def _ensure_message_rewriter(self) -> None:
         if self.message_rewriter:
@@ -83,6 +108,81 @@ class Converter:
 
         init_repo(target)
 
+    def _prepare_patch(
+        self,
+        source: Path,
+        commit: str,
+        last_applied: str | None,
+        exclude_args: list[str],
+    ) -> str:
+        return prepare_commit_patch(
+            source,
+            commit,
+            last_applied,
+            exclude_args,
+            self.config.replacements,
+            self.config.exclude_globs,
+            remove_comments=self.config.remove_comments,
+        )
+
+    def _commit_batch(
+        self,
+        *,
+        source: Path,
+        target: Path,
+        batch: _PendingBatch,
+        last_applied: str | None,
+        exclude_args: list[str],
+        dry_run: bool,
+    ) -> tuple[str, str]:
+        last_commit = batch.commits[-1]
+        patch = self._prepare_patch(source, last_commit, last_applied, exclude_args)
+        if not patch.strip():
+            raise GitError(
+                f"Combined patch for commits ending at {last_commit[:8]} is empty"
+            )
+
+        message = self._combine_messages(batch.subjects, dry_run=dry_run)
+        author = self._pick_author()
+        commit_date = (
+            batch.author_dates[-1]
+            if self.config.preserve_commit_dates
+            else None
+        )
+        source_label = batch.commits[0][:8]
+        if len(batch.commits) > 1:
+            source_label = f"{batch.commits[0][:8]}..{last_commit[:8]}"
+        progress = f"{source_label} {message[:72]}"
+        if len(batch.commits) > 1:
+            progress = f"[combined x{len(batch.commits)}] {progress}"
+
+        if dry_run:
+            file_count = patch.count("diff --git ")
+            line_count = count_patch_change_lines(patch)
+            print(
+                f"{progress} -> dry-run "
+                f"({file_count} file(s), {line_count} line(s), {author.name})"
+            )
+            return last_commit, progress
+
+        apply_patch(target, patch)
+        self._strip_comments_from_staged(target)
+        if not has_staged_changes(target):
+            raise GitError(
+                f"Combined patch for commits ending at {last_commit[:8]} "
+                "produced no staged changes"
+            )
+
+        create_commit(
+            target,
+            message,
+            author.name,
+            author.email,
+            commit_date,
+        )
+        print(f"{progress} -> committed ({author.name})")
+        return last_commit, progress
+
     def convert(
         self,
         *,
@@ -93,6 +193,7 @@ class Converter:
         source = self.config.source_repo
         target = self.config.target_repo
         exclude_args = self._exclude_args()
+        combine_threshold = self.config.combine_commits_below_lines
 
         if not source.exists():
             raise GitError(f"Source repository not found: {source}")
@@ -118,22 +219,40 @@ class Converter:
             "applied": 0,
             "skipped_empty": 0,
             "failed": 0,
+            "merged_source_commits": 0,
             "messages_rewritten": 0,
             "messages_cached": 0,
             "messages_fallback": 0,
         }
 
+        pending: _PendingBatch | None = None
+
+        def flush_pending() -> None:
+            nonlocal pending, last_applied
+            if pending is None:
+                return
+
+            merged_count = len(pending.commits)
+            try:
+                last_applied, _ = self._commit_batch(
+                    source=source,
+                    target=target,
+                    batch=pending,
+                    last_applied=last_applied,
+                    exclude_args=exclude_args,
+                    dry_run=dry_run,
+                )
+            except GitError:
+                raise
+
+            stats["applied"] += 1
+            if merged_count > 1:
+                stats["merged_source_commits"] += merged_count
+            pending = None
+
         for index, commit in enumerate(commits, start=1):
             info = commit_info(source, commit)
-            patch = prepare_commit_patch(
-                source,
-                commit,
-                last_applied,
-                exclude_args,
-                self.config.replacements,
-                self.config.exclude_globs,
-                remove_comments=self.config.remove_comments,
-            )
+            patch = self._prepare_patch(source, commit, last_applied, exclude_args)
 
             display_message = apply_replacements(
                 info["subject"],
@@ -147,51 +266,61 @@ class Converter:
                 last_applied = commit
                 continue
 
-            if dry_run:
-                if self.message_rewriter and self.config.ollama.rewrite_in_dry_run:
-                    display_message = self._transform_message(
-                        info["subject"],
-                        dry_run=True,
-                    )
-                    progress = (
-                        f"[{index}/{stats['total']}] {commit[:8]} {display_message[:72]}"
-                    )
-                file_count = patch.count("diff --git ")
-                print(f"{progress} -> dry-run ({file_count} file(s))")
-                stats["applied"] += 1
-                last_applied = commit
+            line_count = count_patch_change_lines(patch)
+            is_modest = combine_threshold > 0 and line_count < combine_threshold
+
+            if is_modest:
+                if pending is None:
+                    pending = _PendingBatch()
+                pending.commits.append(commit)
+                pending.subjects.append(info["subject"])
+                pending.author_dates.append(info["author_date"])
+                pending.line_count += line_count
+                print(
+                    f"{progress} -> queued ({line_count} lines, "
+                    f"batch {pending.line_count}/{combine_threshold})"
+                )
+                if pending.line_count >= combine_threshold:
+                    flush_pending()
                 continue
 
-            try:
-                apply_patch(target, patch)
-                self._strip_comments_from_staged(target)
-                if not has_staged_changes(target):
-                    stats["skipped_empty"] += 1
-                    print(f"{progress} -> skipped (patch produced no staged changes)")
-                    last_applied = commit
-                    continue
+            flush_pending()
 
-                message = self._transform_message(info["subject"])
-                commit_date = info["author_date"] if self.config.preserve_commit_dates else None
-                create_commit(
-                    target,
-                    message,
-                    self.config.author.name,
-                    self.config.author.email,
-                    commit_date,
+            batch = _PendingBatch(
+                commits=[commit],
+                subjects=[info["subject"]],
+                author_dates=[info["author_date"]],
+                line_count=line_count,
+            )
+            try:
+                last_applied, _ = self._commit_batch(
+                    source=source,
+                    target=target,
+                    batch=batch,
+                    last_applied=last_applied,
+                    exclude_args=exclude_args,
+                    dry_run=dry_run,
                 )
-                stats["applied"] += 1
-                print(f"{progress} -> committed")
-                last_applied = commit
             except GitError as exc:
                 stats["failed"] += 1
                 print(f"{progress} -> FAILED: {exc}")
                 raise
 
+            stats["applied"] += 1
+
+        flush_pending()
+
         if self.message_rewriter:
             stats["messages_rewritten"] = self.message_rewriter.stats["rewritten"]
             stats["messages_cached"] = self.message_rewriter.stats["cached"]
             stats["messages_fallback"] = self.message_rewriter.stats["fallback"]
+
+        if not dry_run:
+            print()
+            print("Optimizing target repository...")
+            print("Running git fsck")
+            optimize_repo(target)
+            print("Target repository optimized (git fsck + git gc --prune=now).")
 
         return stats
 
@@ -201,11 +330,17 @@ class Converter:
         print(f"Source: {source}")
         print(f"Target: {self.config.target_repo}")
         print(f"Commits: {len(commits)}")
-        print(f"Author: {self.config.author.name} <{self.config.author.email}>")
+        print(f"Authors: {len(self.config.authors)}")
+        for author in self.config.authors:
+            print(f"  - {author.name} <{author.email}> (weight {author.weight})")
         print(f"Replacements: {len(self.config.replacements)}")
         print(f"Excluded globs: {', '.join(self.config.exclude_globs)}")
         print(f"Skip merge commits: {self.config.skip_merge_commits}")
         print(f"Remove comments: {self.config.remove_comments}")
+        print(
+            "Combine commits below lines: "
+            f"{self.config.combine_commits_below_lines}"
+        )
         if self.config.ollama:
             print(f"Ollama rewrite: {self.config.ollama.enabled}")
             if self.config.ollama.enabled:

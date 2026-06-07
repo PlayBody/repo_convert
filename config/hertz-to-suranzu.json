@@ -1,11 +1,23 @@
 {
   "source_repo": "../repos/hertz",
   "target_repo": "../repos/suranzu",
-  "author": {
-    "name": "Playbody",
-    "email": "playbody2021@gmail.com"
-  },
+  "authors": [
+    {
+      "name": "Playbody",
+      "email": "playbody2021@gmail.com",
+      "weight": 10
+    },
+    {
+      "name": "dragon",
+      "email": "bestqwish@gmail.com",
+      "weight": 1
+    }
+  ],
   "replacements": [
+    {
+      "old": "hello hertz!",
+      "new": "hello world!"
+    },
     {
       "old": "github.com/cloudwego/hertz",
       "new": "github.com/rampage/suranzu"
@@ -42,6 +54,7 @@
     ".github/"
   ],
   "preserve_commit_dates": true,
+  "combine_commits_below_lines": 150,
   "skip_empty_commits": true,
   "skip_merge_commits": true,
   "remove_comments": true,

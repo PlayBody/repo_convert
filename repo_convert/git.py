@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -179,7 +180,10 @@ def create_commit(
     author_email: str,
     author_date: str | None,
 ) -> None:
-    env = {}
+    env = os.environ.copy()
+    if author_date:
+        env["GIT_COMMITTER_DATE"] = author_date
+
     command = ["git", "-C", str(repo), "commit"]
     if author_date:
         command.extend(["--date", author_date])
@@ -193,6 +197,7 @@ def create_commit(
 
     result = subprocess.run(
         command,
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -216,3 +221,8 @@ def list_staged_files(repo: Path) -> list[str]:
 def stage_files(repo: Path, paths: list[str]) -> None:
     if paths:
         run_git(repo, ["add", "--", *paths])
+
+
+def optimize_repo(repo: Path) -> None:
+    run_git(repo, ["fsck"])
+    run_git(repo, ["gc", "--prune=now"])

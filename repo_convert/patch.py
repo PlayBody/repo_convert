@@ -99,6 +99,18 @@ def filter_patch(patch: str, exclude_globs: list[str]) -> str:
     return "".join(kept)
 
 
+def count_patch_change_lines(patch: str) -> int:
+    count = 0
+    for line in patch.splitlines():
+        if not line:
+            continue
+        if line.startswith("+++") or line.startswith("---"):
+            continue
+        if line.startswith("+") or line.startswith("-"):
+            count += 1
+    return count
+
+
 def apply_replacements(text: str, replacements: list[tuple[str, str]]) -> str:
     result = text
     for old, new in replacements:

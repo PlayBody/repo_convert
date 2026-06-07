@@ -77,10 +77,11 @@ Example: `config/hertz-to-suranzu.json`
 |--------|-------------|
 | `source_repo` | Source Git repo path |
 | `target_repo` | Output Git repo path |
-| `author` | New commit author name/email |
+| `authors` | List of `{name, email, weight}`; commits assigned by weight ratio |
 | `replacements` | Text replacements applied to code and commit messages |
 | `exclude_globs` | Paths skipped during conversion |
-| `preserve_commit_dates` | Keep original commit dates |
+| `preserve_commit_dates` | Keep original author dates; committer dates match author dates |
+| `combine_commits_below_lines` | Merge consecutive small commits until combined diff reaches this line count (0 disables) |
 | `skip_merge_commits` | Skip merge commits in replay order |
 | `remove_comments` | Remove full-line / block comments (keeps functional directives: Go `//go:build`, TS `/// <reference>`, Python `# type:`, etc.) |
 | `ollama.enabled` | Enable AI commit message rewrite |
@@ -116,3 +117,20 @@ python convert.py config/hertz-to-suranzu.json --force
 | Lua | `-- luacheck:...` |
 
 Inline comments (`code // note`) are always kept. Re-run with `--force` after changing comment rules.
+
+## After conversion
+
+When a non-dry-run finishes, the tool automatically runs on the target repo:
+
+```bash
+git fsck
+git gc --prune=now
+```
+
+This compacts the repository and helps avoid upload issues when pushing `suranzu` to a remote.
+
+During conversion the tool also:
+
+- Sets **committer dates** to match each commit's author date (not the conversion day)
+- **Assigns authors** from the `authors` list by weight (e.g. weight 3:1 → ~75% / ~25%)
+- **Combines small commits** when individual diffs are below `combine_commits_below_lines`
