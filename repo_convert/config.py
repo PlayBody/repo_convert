@@ -51,6 +51,7 @@ class Config:
     skip_merge_commits: bool = True
     remove_comments: bool = False
     combine_commits_below_lines: int = 100
+    rename_paths: bool = True
     ollama: OllamaSettings | None = None
     openrouter: OpenRouterSettings | None = None
 
@@ -133,6 +134,7 @@ class Config:
             skip_merge_commits=data.get("skip_merge_commits", True),
             remove_comments=data.get("remove_comments", False),
             combine_commits_below_lines=data.get("combine_commits_below_lines", 100),
+            rename_paths=data.get("rename_paths", True),
             ollama=ollama_settings,
             openrouter=openrouter_settings,
         )

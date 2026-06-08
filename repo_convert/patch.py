@@ -198,6 +198,43 @@ def apply_replacements(text: str, replacements: list[tuple[str, str]]) -> str:
     return result
 
 
+def transform_patch_paths(patch: str, replacements: list[tuple[str, str]]) -> str:
+    if not patch.strip() or not replacements:
+        return patch
+
+    from repo_convert.paths import transform_path
+
+    transformed_lines: list[str] = []
+    for line in patch.splitlines(keepends=True):
+        if line.startswith("diff --git "):
+            parts = line.split()
+            if len(parts) >= 4:
+                old_path = transform_path(parts[2][2:], replacements)
+                new_path = transform_path(parts[3][2:], replacements)
+                transformed_lines.append(
+                    f"diff --git a/{old_path} b/{new_path}\n"
+                )
+                continue
+        if line.startswith("--- ") or line.startswith("+++ "):
+            prefix = line[:4]
+            path = line[4:].strip()
+            if path == "/dev/null":
+                transformed_lines.append(line)
+            else:
+                transformed_lines.append(f"{prefix}{transform_path(path, replacements)}\n")
+            continue
+        if line.startswith("rename from "):
+            path = transform_path(line[len("rename from ") :].strip(), replacements)
+            transformed_lines.append(f"rename from {path}\n")
+            continue
+        if line.startswith("rename to "):
+            path = transform_path(line[len("rename to ") :].strip(), replacements)
+            transformed_lines.append(f"rename to {path}\n")
+            continue
+        transformed_lines.append(line)
+    return "".join(transformed_lines)
+
+
 def transform_patch(
     patch: str,
     replacements: list[tuple[str, str]],
@@ -213,7 +250,7 @@ def transform_patch(
             sections.append(section)
         else:
             sections.append(apply_replacements(section, replacements))
-    return "".join(sections)
+    return transform_patch_paths("".join(sections), replacements)
 
 
 def prepare_commit_patch(
@@ -327,7 +364,7 @@ def build_comment_aware_patch(
             )
         )
 
-    return "".join(sections)
+    return transform_patch_paths("".join(sections), replacements)
 
 
 def _build_file_diffs(
@@ -354,7 +391,8 @@ def _build_file_diffs(
     if _is_binary_blob(old_blob) or _is_binary_blob(new_blob):
         section = raw_sections.get(diff_path)
         if section:
-            return [apply_replacements(section, replacements)]
+            transformed = apply_replacements(section, replacements)
+            return [transform_patch_paths(transformed, replacements)]
         return []
 
     old_text = _transform_file_text(
@@ -367,7 +405,10 @@ def _build_file_diffs(
         new_read_path or diff_path,
         replacements,
     )
-    section = _unified_diff(diff_path, old_text, new_text)
+    from repo_convert.paths import transform_path
+
+    target_path = transform_path(diff_path, replacements)
+    section = _unified_diff(target_path, old_text, new_text)
     return [section] if section else []
 
 

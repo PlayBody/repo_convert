@@ -17,9 +17,12 @@ from repo_convert.git import (
     list_staged_files,
     ensure_main_branch,
     optimize_repo,
+    list_tracked_files,
+    rename_tracked_paths,
     stage_files,
 )
 from repo_convert.messages import prepare_commit_message, strip_doc_references
+from repo_convert.paths import collect_path_renames
 from repo_convert.message_rewrite import (
     active_rewrite_settings,
     create_message_rewriter,
@@ -109,6 +112,25 @@ class Converter:
         if restaged:
             stage_files(target, restaged)
 
+    def _rename_matching_paths(self, target: Path) -> int:
+        if not self.config.rename_paths or not self.config.replacements:
+            return 0
+
+        total = 0
+        while True:
+            renames = collect_path_renames(
+                list_tracked_files(target),
+                self.config.replacements,
+                self.config.exclude_globs,
+            )
+            if not renames:
+                break
+            applied = rename_tracked_paths(target, renames)
+            if applied == 0:
+                break
+            total += applied
+        return total
+
     def prepare_target(self, *, force: bool) -> None:
         target = self.config.target_repo
         if target.exists():
@@ -152,7 +174,7 @@ class Converter:
         last_applied: str | None,
         exclude_args: list[str],
         dry_run: bool,
-    ) -> tuple[str, str]:
+    ) -> tuple[str, str, int]:
         last_commit = batch.commits[-1]
         patch = self._prepare_patch(source, last_commit, last_applied, exclude_args)
         if not patch.strip():
@@ -181,10 +203,11 @@ class Converter:
                 f"{progress} -> dry-run "
                 f"({file_count} file(s), {line_count} line(s), {author.name})"
             )
-            return last_commit, progress
+            return last_commit, progress, 0
 
         apply_patch(target, patch)
         self._strip_comments_from_staged(target)
+        paths_renamed = self._rename_matching_paths(target)
         if not has_staged_changes(target):
             raise GitError(
                 f"Combined patch for commits ending at {last_commit[:8]} "
@@ -199,7 +222,9 @@ class Converter:
             commit_date,
         )
         print(f"{progress} -> committed ({author.name})")
-        return last_commit, progress
+        if paths_renamed:
+            print(f"  renamed {paths_renamed} path(s)")
+        return last_commit, progress, paths_renamed
 
     def convert(
         self,
@@ -241,6 +266,7 @@ class Converter:
             "skipped_empty": 0,
             "failed": 0,
             "merged_source_commits": 0,
+            "paths_renamed": 0,
             "messages_rewritten": 0,
             "messages_cached": 0,
             "messages_fallback": 0,
@@ -255,7 +281,7 @@ class Converter:
 
             merged_count = len(pending.commits)
             try:
-                last_applied, _ = self._commit_batch(
+                last_applied, _, paths_renamed = self._commit_batch(
                     source=source,
                     target=target,
                     batch=pending,
@@ -267,6 +293,7 @@ class Converter:
                 raise
 
             stats["applied"] += 1
+            stats["paths_renamed"] += paths_renamed
             if merged_count > 1:
                 stats["merged_source_commits"] += merged_count
             pending = None
@@ -314,7 +341,7 @@ class Converter:
                 line_count=line_count,
             )
             try:
-                last_applied, _ = self._commit_batch(
+                last_applied, _, paths_renamed = self._commit_batch(
                     source=source,
                     target=target,
                     batch=batch,
@@ -328,6 +355,7 @@ class Converter:
                 raise
 
             stats["applied"] += 1
+            stats["paths_renamed"] += paths_renamed
 
         flush_pending()
 
@@ -364,6 +392,7 @@ class Converter:
             "Combine commits below lines: "
             f"{self.config.combine_commits_below_lines}"
         )
+        print(f"Rename paths from replacements: {self.config.rename_paths}")
         rewrite_settings = active_rewrite_settings(self.config)
         provider = rewrite_provider_name(self.config)
         if rewrite_settings and provider:

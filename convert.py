@@ -142,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
         f"applied={stats['applied']} "
         f"skipped_empty={stats['skipped_empty']} "
         f"merged_source={stats['merged_source_commits']} "
+        f"paths_renamed={stats['paths_renamed']} "
         f"failed={stats['failed']}"
     )
     if stats.get("messages_rewritten") or stats.get("messages_cached"):

@@ -214,6 +214,34 @@ def ensure_main_branch(repo: Path) -> None:
     )
 
 
+def list_tracked_files(repo: Path) -> list[str]:
+    output = run_git(repo, ["ls-files"])
+    return [line.strip() for line in output.splitlines() if line.strip()]
+
+
+def is_tracked(repo: Path, path: str) -> bool:
+    output = run_git(
+        repo,
+        ["ls-files", "--", path],
+        check=False,
+    )
+    return bool(output.strip())
+
+
+def rename_tracked_paths(repo: Path, renames: list[tuple[str, str]]) -> int:
+    applied = 0
+    for old_path, new_path in renames:
+        old_on_disk = repo / old_path
+        new_on_disk = repo / new_path
+        if not old_on_disk.exists() or new_on_disk.exists():
+            continue
+        if old_on_disk.is_file() and not is_tracked(repo, old_path):
+            continue
+        run_git(repo, ["mv", old_path, new_path])
+        applied += 1
+    return applied
+
+
 def apply_patch(repo: Path, patch: str) -> None:
     normalized = patch.replace("\r\n", "\n").replace("\r", "\n")
     with tempfile.NamedTemporaryFile(
