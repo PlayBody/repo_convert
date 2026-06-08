@@ -10,11 +10,15 @@ from repo_convert.git import (
     get_commit_patch,
     list_changed_paths,
     read_file_at_commit,
+    tree_entry_type,
 )
 
 
 DIFF_GIT_RE = re.compile(r"^diff --git ", re.MULTILINE)
 BINARY_RE = re.compile(r"^GIT binary patch|^Binary files .* differ", re.MULTILINE)
+GITLINK_SECTION_RE = re.compile(r"^(?:new|deleted) file mode 160000", re.MULTILINE)
+SUBPROJECT_LINE_RE = re.compile(r"^[+-]Subproject commit ", re.MULTILINE)
+TREE_LISTING_LINE_RE = re.compile(r"^-tree ", re.MULTILINE)
 
 
 def split_patch_sections(patch: str) -> list[str]:
@@ -90,11 +94,87 @@ def section_is_excluded(section: str, exclude_globs: list[str]) -> bool:
     return all(_matches_excluded_path(path, exclude_globs) for path in paths)
 
 
+def section_is_gitlink(section: str) -> bool:
+    if GITLINK_SECTION_RE.search(section):
+        return True
+    if SUBPROJECT_LINE_RE.search(section):
+        return True
+    if TREE_LISTING_LINE_RE.search(section):
+        return True
+    return False
+
+
+def _submodule_transition_roots(
+    repo: Path,
+    commit: str,
+    base_commit: str | None,
+    changed_paths: list[tuple[str | None, str | None]],
+) -> set[str]:
+    roots: set[str] = set()
+    for old_path, new_path in changed_paths:
+        if old_path == ".gitmodules" or new_path == ".gitmodules":
+            continue
+
+        path = new_path or old_path
+        if not path:
+            continue
+
+        base_type = tree_entry_type(repo, base_commit, path) if base_commit else None
+        commit_type = tree_entry_type(repo, commit, path)
+
+        if commit_type == "commit" or base_type == "commit":
+            roots.add(path)
+
+        if base_type == "tree" and commit_type == "commit":
+            roots.add(path)
+
+    return roots
+
+
+def _skip_changed_path(
+    repo: Path,
+    commit: str,
+    base_commit: str | None,
+    old_path: str | None,
+    new_path: str | None,
+    submodule_roots: set[str],
+) -> bool:
+    path = new_path or old_path
+    if not path:
+        return True
+
+    if path == ".gitmodules":
+        return True
+
+    for root in submodule_roots:
+        if path == root or path.startswith(f"{root}/"):
+            return True
+
+    for ref in (base_commit, commit):
+        if not ref:
+            continue
+        entry_type = tree_entry_type(repo, ref, path)
+        if entry_type == "commit":
+            return True
+
+    if (
+        new_path
+        and not old_path
+        and base_commit
+        and tree_entry_type(repo, base_commit, new_path) == "tree"
+        and tree_entry_type(repo, commit, new_path) == "commit"
+    ):
+        return True
+
+    return False
+
+
 def filter_patch(patch: str, exclude_globs: list[str]) -> str:
     kept = [
         section
         for section in split_patch_sections(patch)
         if not section_is_excluded(section, exclude_globs)
+        and not section_is_gitlink(section)
     ]
     return "".join(kept)
 
@@ -177,10 +257,26 @@ def build_comment_aware_patch(
         if _section_path(section)
     }
 
+    changed_paths = list_changed_paths(repo, commit, base_commit, exclude_args)
+    submodule_roots = _submodule_transition_roots(
+        repo,
+        commit,
+        base_commit,
+        changed_paths,
+    )
+
     sections: list[str] = []
-    for old_path, new_path in list_changed_paths(
-        repo, commit, base_commit, exclude_args
-    ):
+    for old_path, new_path in changed_paths:
+        if _skip_changed_path(
+            repo,
+            commit,
+            base_commit,
+            old_path,
+            new_path,
+            submodule_roots,
+        ):
+            continue
+
         rel_paths = {path for path in (old_path, new_path) if path}
         if any(_matches_excluded_path(path, exclude_globs) for path in rel_paths):
             continue

@@ -68,6 +68,10 @@ def commit_info(repo: Path, commit: str) -> dict[str, str]:
 
 
 def read_file_at_commit(repo: Path, commit: str, rel_path: str) -> bytes | None:
+    entry_type = tree_entry_type(repo, commit, rel_path)
+    if entry_type in {"tree", "commit"}:
+        return None
+
     result = subprocess.run(
         ["git", "-C", str(repo), "show", f"{commit}:{rel_path}"],
         capture_output=True,
@@ -75,6 +79,24 @@ def read_file_at_commit(repo: Path, commit: str, rel_path: str) -> bytes | None:
     if result.returncode != 0:
         return None
     return result.stdout
+
+
+def tree_entry_type(repo: Path, commit: str, rel_path: str) -> str | None:
+    output = run_git(
+        repo,
+        ["ls-tree", commit, "--", rel_path],
+        check=False,
+    )
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        tab_parts = line.split("\t", 1)
+        if len(tab_parts) != 2 or tab_parts[1] != rel_path:
+            continue
+        mode_parts = tab_parts[0].split()
+        if len(mode_parts) >= 2:
+            return mode_parts[1]
+    return None
 
 
 def list_changed_paths(
@@ -151,8 +173,45 @@ def get_commit_patch(
 def init_repo(repo: Path) -> None:
     repo.mkdir(parents=True, exist_ok=True)
     if not (repo / ".git").exists():
-        run_git(repo, ["init"])
-    run_git(repo, ["checkout", "-B", "main"])
+        run_git(repo, ["init", "-b", "main"])
+    ensure_main_branch(repo)
+
+
+def ensure_main_branch(repo: Path) -> None:
+    if not (repo / ".git").exists():
+        raise GitError(f"Repository not initialized: {repo}")
+
+    run_git(
+        repo,
+        ["config", "init.defaultBranch", "main"],
+        check=False,
+    )
+
+    branches = run_git(
+        repo,
+        ["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+        check=False,
+    )
+    branch_names = {line.strip() for line in branches.splitlines() if line.strip()}
+
+    if "master" in branch_names and "main" not in branch_names:
+        run_git(repo, ["branch", "-m", "master", "main"])
+        branch_names.remove("master")
+        branch_names.add("main")
+    elif "master" in branch_names and "main" in branch_names:
+        run_git(repo, ["update-ref", "-d", "refs/heads/master"], check=False)
+
+    head_check = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--verify", "HEAD"],
+        capture_output=True,
+    )
+    if head_check.returncode == 0:
+        run_git(repo, ["checkout", "-B", "main"])
+    run_git(
+        repo,
+        ["symbolic-ref", "HEAD", "refs/heads/main"],
+        check=False,
+    )
 
 
 def apply_patch(repo: Path, patch: str) -> None:

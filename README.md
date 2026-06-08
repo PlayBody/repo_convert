@@ -100,6 +100,12 @@ python convert.py config/hertz-to-suranzu.json --status
 python convert.py config/hertz-to-suranzu.json --test-ollama "feat: add routing"
 python convert.py config/hertz-to-suranzu.json --dry-run --limit 5
 python convert.py config/hertz-to-suranzu.json --force
+
+
+python convert.py config/olric-to-turenou.json --force
+
+
+python convert.py config/doctor_dignity-to-gmnoiia-messages.json --force
 ```
 
 ## Preserved functional directives (`remove_comments: true`)
@@ -129,8 +135,20 @@ git gc --prune=now
 
 This compacts the repository and helps avoid upload issues when pushing `suranzu` to a remote.
 
+The target repo always uses branch **`main`** (`git init -b main`). Any leftover `master` branch is renamed or removed at the end of conversion.
+
 During conversion the tool also:
 
 - Sets **committer dates** to match each commit's author date (not the conversion day)
 - **Assigns authors** from the `authors` list by weight (e.g. weight 3:1 → ~75% / ~25%)
 - **Combines small commits** when individual diffs are below `combine_commits_below_lines`
+- **Strips doc-only commit text** (README, `.md`, changelog, LICENSE, examples/, etc.) when those paths are in `exclude_globs`
+
+
+
+
+
+cd /root/repo_convert/repos
+zip -r gacciza-submission.zip gacciza
+
+zip -r gmnoiia-submission.zip gmnoiia

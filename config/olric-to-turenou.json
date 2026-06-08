@@ -1,0 +1,71 @@
+{
+  "source_repo": "../repos/olric",
+  "target_repo": "../repos/turenou",
+  "authors": [
+    {
+      "name": "Playbody",
+      "email": "playbody2021@gmail.com",
+      "weight": 3
+    },
+    {
+      "name": "dragon",
+      "email": "bestqwish@gmail.com",
+      "weight": 7
+    },
+    {
+      "name": "Ramdev",
+      "email": "hcg81b3r@gmail.com",
+      "weight": 5
+    }
+  ],
+  "replacements": [
+    {
+      "old": "hello olric!",
+      "new": "hello world!"
+    },
+    {
+      "old": "github.com/olric-data/olric",
+      "new": "github.com/rampage/turenou"
+    },
+    {
+      "old": "/Foo/Bar/go/src/github.com/olric-datas",
+      "new": "/Foo/Bar/go/src/github.com/rampage"
+    },
+    {
+      "old": "OLRIC",
+      "new": "TURENOU"
+    },
+    {
+      "old": "Olric",
+      "new": "Turenou"
+    },
+    {
+      "old": "olric",
+      "new": "turenou"
+    }
+  ],
+  "exclude_globs": [
+    "*.md",
+    "LICENSE",
+    ".licenserc.yaml",
+    "licenses/",
+    "images/",
+    "examples/",
+    "changelog/",
+    ".github/"
+  ],
+  "preserve_commit_dates": true,
+  "combine_commits_below_lines": 300,
+  "skip_empty_commits": true,
+  "skip_merge_commits": true,
+  "remove_comments": true,
+  "ollama": {
+    "enabled": true,
+    "base_url": "http://localhost:11434",
+    "model": "llama3.2:1b",
+    "timeout_seconds": 120,
+    "cache_file": "../.cache/olric-to-turenou-messages.json",
+    "rewrite_in_dry_run": false,
+    "fallback_on_error": true
+  }
+}

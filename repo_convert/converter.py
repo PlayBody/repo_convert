@@ -15,9 +15,11 @@ from repo_convert.git import (
     init_repo,
     list_commits,
     list_staged_files,
+    ensure_main_branch,
     optimize_repo,
     stage_files,
 )
+from repo_convert.messages import prepare_commit_message, strip_doc_references
 from repo_convert.ollama import MessageRewriter, OllamaError
 from repo_convert.patch import (
     apply_replacements,
@@ -51,20 +53,29 @@ class Converter:
     def _pick_author(self) -> Author:
         return self.author_picker.pick()
 
+    def _finalize_message(self, message: str) -> str:
+        sanitized = strip_doc_references(message, self.config.exclude_globs)
+        return sanitized or "chore: code maintenance"
+
     def _transform_message(self, message: str, *, dry_run: bool = False) -> str:
-        message = apply_replacements(message, self.config.replacements)
-        if not self.message_rewriter:
-            return message
-        if dry_run and not self.config.ollama.rewrite_in_dry_run:
-            return message
-        return self.message_rewriter.rewrite(message)
+        message = prepare_commit_message(
+            [message],
+            self.config.replacements,
+            self.config.exclude_globs,
+        )
+        if self.message_rewriter and not (dry_run and not self.config.ollama.rewrite_in_dry_run):
+            message = self.message_rewriter.rewrite(message)
+        return self._finalize_message(message)
 
     def _combine_messages(self, subjects: list[str], *, dry_run: bool = False) -> str:
-        parts = [apply_replacements(subject, self.config.replacements) for subject in subjects]
-        if len(parts) == 1:
-            return self._transform_message(parts[0], dry_run=dry_run)
-        combined = "\n\n".join(parts)
-        return self._transform_message(combined, dry_run=dry_run)
+        message = prepare_commit_message(
+            subjects,
+            self.config.replacements,
+            self.config.exclude_globs,
+        )
+        if self.message_rewriter and not (dry_run and not self.config.ollama.rewrite_in_dry_run):
+            message = self.message_rewriter.rewrite(message)
+        return self._finalize_message(message)
 
     def _ensure_message_rewriter(self) -> None:
         if self.message_rewriter:
@@ -198,6 +209,9 @@ class Converter:
         if not source.exists():
             raise GitError(f"Source repository not found: {source}")
 
+        if not dry_run and target.exists() and (target / ".git").exists():
+            ensure_main_branch(target)
+
         self._ensure_message_rewriter()
 
         all_commits = list_commits(source, skip_merges=self.config.skip_merge_commits)
@@ -317,6 +331,8 @@ class Converter:
 
         if not dry_run:
             print()
+            print("Ensuring default branch is main...")
+            ensure_main_branch(target)
             print("Optimizing target repository...")
             print("Running git fsck")
             optimize_repo(target)
