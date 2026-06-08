@@ -20,7 +20,11 @@ from repo_convert.git import (
     stage_files,
 )
 from repo_convert.messages import prepare_commit_message, strip_doc_references
-from repo_convert.ollama import MessageRewriter, OllamaError
+from repo_convert.message_rewrite import (
+    active_rewrite_settings,
+    create_message_rewriter,
+    rewrite_provider_name,
+)
 from repo_convert.patch import (
     apply_replacements,
     count_patch_change_lines,
@@ -40,9 +44,8 @@ class Converter:
     def __init__(self, config: Config) -> None:
         self.config = config
         self.author_picker = WeightedAuthorPicker(config.authors)
-        self.message_rewriter: MessageRewriter | None = None
-        if config.ollama and config.ollama.enabled:
-            self.message_rewriter = MessageRewriter(config.ollama)
+        self.message_rewriter = create_message_rewriter(config)
+        self.rewrite_settings = active_rewrite_settings(config)
 
     def _exclude_args(self) -> list[str]:
         args = ["."]
@@ -63,7 +66,9 @@ class Converter:
             self.config.replacements,
             self.config.exclude_globs,
         )
-        if self.message_rewriter and not (dry_run and not self.config.ollama.rewrite_in_dry_run):
+        if self.message_rewriter and not (
+            dry_run and self.rewrite_settings and not self.rewrite_settings.rewrite_in_dry_run
+        ):
             message = self.message_rewriter.rewrite(message)
         return self._finalize_message(message)
 
@@ -73,7 +78,9 @@ class Converter:
             self.config.replacements,
             self.config.exclude_globs,
         )
-        if self.message_rewriter and not (dry_run and not self.config.ollama.rewrite_in_dry_run):
+        if self.message_rewriter and not (
+            dry_run and self.rewrite_settings and not self.rewrite_settings.rewrite_in_dry_run
+        ):
             message = self.message_rewriter.rewrite(message)
         return self._finalize_message(message)
 
@@ -357,13 +364,19 @@ class Converter:
             "Combine commits below lines: "
             f"{self.config.combine_commits_below_lines}"
         )
-        if self.config.ollama:
-            print(f"Ollama rewrite: {self.config.ollama.enabled}")
-            if self.config.ollama.enabled:
-                print(f"Ollama model: {self.config.ollama.model}")
-                print(f"Ollama URL: {self.config.ollama.base_url}")
-                if self.config.ollama.cache_file:
-                    print(f"Message cache: {self.config.ollama.cache_file}")
+        rewrite_settings = active_rewrite_settings(self.config)
+        provider = rewrite_provider_name(self.config)
+        if rewrite_settings and provider:
+            print(f"Message rewrite: {provider} ({rewrite_settings.enabled})")
+            if rewrite_settings.enabled:
+                print(f"Rewrite model: {rewrite_settings.model}")
+                if provider == "openrouter":
+                    key_env = getattr(self.config.openrouter, "api_key_env", "OPENROUTER_API_KEY")
+                    print(f"OpenRouter API key env: {key_env}")
+                elif self.config.ollama:
+                    print(f"Ollama URL: {self.config.ollama.base_url}")
+                if rewrite_settings.cache_file:
+                    print(f"Message cache: {rewrite_settings.cache_file}")
 
         if commits:
             first = commit_info(source, commits[0])

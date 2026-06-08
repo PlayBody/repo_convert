@@ -23,8 +23,11 @@ Rules:
 - Use clear, professional English."""
 
 
-class OllamaError(RuntimeError):
+class RewriteError(RuntimeError):
     pass
+
+
+OllamaError = RewriteError
 
 
 @dataclass

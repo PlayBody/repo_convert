@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from repo_convert.ollama import DEFAULT_SYSTEM_PROMPT, OllamaSettings
+from repo_convert.openrouter import OpenRouterSettings
 
 
 @dataclass
@@ -51,6 +52,7 @@ class Config:
     remove_comments: bool = False
     combine_commits_below_lines: int = 100
     ollama: OllamaSettings | None = None
+    openrouter: OpenRouterSettings | None = None
 
     @classmethod
     def from_json(cls, path: Path) -> Config:
@@ -92,6 +94,34 @@ class Config:
                 fallback_on_error=ollama_data.get("fallback_on_error", True),
             )
 
+        openrouter_settings = None
+        openrouter_data = data.get("openrouter")
+        if openrouter_data:
+            cache_file = openrouter_data.get("cache_file")
+            cache_path = None
+            if cache_file:
+                cache_path = Path(cache_file)
+                if not cache_path.is_absolute():
+                    cache_path = (root / cache_path).resolve()
+
+            openrouter_settings = OpenRouterSettings(
+                enabled=openrouter_data.get("enabled", False),
+                model=openrouter_data.get("model", "google/gemini-2.5-flash-lite"),
+                base_url=openrouter_data.get(
+                    "base_url",
+                    "https://openrouter.ai/api/v1",
+                ),
+                api_key=openrouter_data.get("api_key", ""),
+                api_key_env=openrouter_data.get("api_key_env", "OPENROUTER_API_KEY"),
+                timeout_seconds=openrouter_data.get("timeout_seconds", 120),
+                cache_file=cache_path,
+                system_prompt=openrouter_data.get("system_prompt", DEFAULT_SYSTEM_PROMPT),
+                rewrite_in_dry_run=openrouter_data.get("rewrite_in_dry_run", False),
+                fallback_on_error=openrouter_data.get("fallback_on_error", True),
+                site_url=openrouter_data.get("site_url", ""),
+                site_name=openrouter_data.get("site_name", "repo-convert"),
+            )
+
         return cls(
             source_repo=source,
             target_repo=target,
@@ -104,6 +134,7 @@ class Config:
             remove_comments=data.get("remove_comments", False),
             combine_commits_below_lines=data.get("combine_commits_below_lines", 100),
             ollama=ollama_settings,
+            openrouter=openrouter_settings,
         )
 
 

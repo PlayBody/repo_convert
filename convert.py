@@ -8,7 +8,8 @@ from pathlib import Path
 from repo_convert.config import Config
 from repo_convert.converter import Converter
 from repo_convert.git import GitError
-from repo_convert.ollama import OllamaError
+from repo_convert.message_rewrite import active_rewrite_settings, rewrite_provider_name
+from repo_convert.ollama import RewriteError
 from repo_convert.patch import apply_replacements
 
 
@@ -52,9 +53,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Process only N commits (useful for testing)",
     )
     parser.add_argument(
+        "--test-rewrite",
+        metavar="MESSAGE",
+        help="Rewrite one commit message with configured provider and exit",
+    )
+    parser.add_argument(
         "--test-ollama",
         metavar="MESSAGE",
-        help="Rewrite one commit message with Ollama and exit",
+        help=argparse.SUPPRESS,
     )
     return parser
 
@@ -79,17 +85,25 @@ def main(argv: list[str] | None = None) -> int:
 
     converter = Converter(config)
 
-    if args.test_ollama:
-        if not config.ollama or not config.ollama.enabled:
-            print("Enable ollama in your config first (ollama.enabled: true).", file=sys.stderr)
+    test_message = args.test_rewrite or args.test_ollama
+    if test_message:
+        rewrite_settings = active_rewrite_settings(config)
+        if not rewrite_settings or not rewrite_settings.enabled:
+            print(
+                "Enable message rewrite in your config first "
+                "(openrouter.enabled: true or ollama.enabled: true).",
+                file=sys.stderr,
+            )
             return 2
         try:
             converter._ensure_message_rewriter()
-            original = apply_replacements(args.test_ollama, config.replacements)
+            original = apply_replacements(test_message, config.replacements)
             rewritten = converter.message_rewriter.rewrite(original)
-        except OllamaError as exc:
-            print(f"Ollama error: {exc}", file=sys.stderr)
+        except RewriteError as exc:
+            provider = rewrite_provider_name(config) or "rewrite"
+            print(f"{provider} error: {exc}", file=sys.stderr)
             return 1
+        print(f"Provider:  {rewrite_provider_name(config)}")
         print(f"Original:  {original}")
         print(f"Rewritten: {rewritten}")
         return 0
@@ -114,8 +128,9 @@ def main(argv: list[str] | None = None) -> int:
             limit=args.limit,
             dry_run=args.dry_run,
         )
-    except OllamaError as exc:
-        print(f"Ollama error: {exc}", file=sys.stderr)
+    except RewriteError as exc:
+        provider = rewrite_provider_name(config) or "rewrite"
+        print(f"{provider} error: {exc}", file=sys.stderr)
         return 1
     except GitError as exc:
         print(f"Git error: {exc}", file=sys.stderr)

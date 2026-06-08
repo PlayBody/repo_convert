@@ -2,7 +2,8 @@
 
 - Python 3.10+
 - Git
-- [Ollama](https://ollama.com) (only if `ollama.enabled` is `true` in config)
+- [Ollama](https://ollama.com) (optional, if `ollama.enabled` is `true`)
+- OpenRouter API key (optional, if `openrouter.enabled` is `true`)
 
 ## Setup
 
@@ -23,8 +24,9 @@ source .venv/bin/activate
 # 1) Check config
 python convert.py config/hertz-to-suranzu.json --status
 
-# 2) Optional: test Ollama on one message
-python convert.py config/hertz-to-suranzu.json --test-ollama "feat: add middleware support"
+# 2) Optional: test message rewrite on one line
+export OPENROUTER_API_KEY=your-key-here   # if using openrouter
+python convert.py config/olric-to-turenou.json --test-rewrite "feat: add middleware support"
 
 # 3) Optional: dry-run first 10 commits
 python convert.py config/hertz-to-suranzu.json --dry-run --limit 10
@@ -38,7 +40,7 @@ python convert.py config/hertz-to-suranzu.json --force
 | Task | Command |
 |------|---------|
 | Show config summary | `python convert.py config/hertz-to-suranzu.json --status` |
-| Test one commit message rewrite | `python convert.py config/hertz-to-suranzu.json --test-ollama "your message"` |
+| Test one commit message rewrite | `python convert.py config/olric-to-turenou.json --test-rewrite "your message"` |
 | Dry run (no writes) | `python convert.py config/hertz-to-suranzu.json --dry-run` |
 | Dry run first N commits | `python convert.py config/hertz-to-suranzu.json --dry-run --limit 10` |
 | Full run from scratch | `python convert.py config/hertz-to-suranzu.json --force` |
@@ -52,7 +54,35 @@ python convert.py config/hertz-to-suranzu.json --start-at 154
 
 Do **not** use `--force` when resuming. It keeps the existing target repo.
 
-## Ollama setup
+## Message rewrite setup
+
+Use **either** OpenRouter (recommended on a VPS) **or** local Ollama.
+
+### OpenRouter
+
+```bash
+export OPENROUTER_API_KEY=your-key-here
+```
+
+Example config block:
+
+```json
+"openrouter": {
+  "enabled": true,
+  "api_key_env": "OPENROUTER_API_KEY",
+  "model": "google/gemini-2.5-flash-lite",
+  "base_url": "https://openrouter.ai/api/v1",
+  "timeout_seconds": 120,
+  "cache_file": "../.cache/project-messages.json",
+  "fallback_on_error": true
+}
+```
+
+Default model `google/gemini-2.5-flash-lite` is inexpensive. You can also set `"api_key": "sk-or-..."` directly in config instead of using an env var.
+
+If OpenRouter is slow or fails, the run continues with the replacement-only commit message when `fallback_on_error` is `true`.
+
+### Ollama (local)
 
 Install and warm up the model before a long run:
 
@@ -84,10 +114,13 @@ Example: `config/hertz-to-suranzu.json`
 | `combine_commits_below_lines` | Merge consecutive small commits until combined diff reaches this line count (0 disables) |
 | `skip_merge_commits` | Skip merge commits in replay order |
 | `remove_comments` | Remove full-line / block comments (keeps functional directives: Go `//go:build`, TS `/// <reference>`, Python `# type:`, etc.) |
-| `ollama.enabled` | Enable AI commit message rewrite |
+| `ollama.enabled` | Enable local Ollama commit message rewrite |
 | `ollama.model` | Ollama model name, for example `llama3.2:1b` |
-| `ollama.fallback_on_error` | Use replacement-only message if Ollama fails |
-| `ollama.cache_file` | Cache rewritten messages between runs |
+| `openrouter.enabled` | Enable OpenRouter commit message rewrite |
+| `openrouter.model` | OpenRouter model id, default `google/gemini-2.5-flash-lite` |
+| `openrouter.api_key_env` | Environment variable holding your API key |
+| `ollama.fallback_on_error` / `openrouter.fallback_on_error` | Use replacement-only message if rewrite fails |
+| `ollama.cache_file` / `openrouter.cache_file` | Cache rewritten messages between runs |
 
 Paths in config are relative to the config file directory.
 
