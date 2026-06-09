@@ -21,7 +21,11 @@ from repo_convert.git import (
     rename_tracked_paths,
     stage_files,
 )
-from repo_convert.messages import prepare_commit_message, strip_doc_references
+from repo_convert.messages import (
+    is_rename_subject,
+    prepare_commit_message,
+    strip_doc_references,
+)
 from repo_convert.paths import collect_path_renames
 from repo_convert.message_rewrite import (
     active_rewrite_settings,
@@ -315,7 +319,12 @@ class Converter:
                 continue
 
             line_count = count_patch_change_lines(patch)
-            is_modest = combine_threshold > 0 and line_count < combine_threshold
+            rename_subject = is_rename_subject(
+                apply_replacements(info["subject"], self.config.replacements)
+            )
+            is_modest = combine_threshold > 0 and (
+                line_count < combine_threshold or rename_subject
+            )
 
             if is_modest:
                 if pending is None:
@@ -324,8 +333,9 @@ class Converter:
                 pending.subjects.append(info["subject"])
                 pending.author_dates.append(info["author_date"])
                 pending.line_count += line_count
+                queue_note = "rename, " if rename_subject else ""
                 print(
-                    f"{progress} -> queued ({line_count} lines, "
+                    f"{progress} -> queued ({queue_note}{line_count} lines, "
                     f"batch {pending.line_count}/{combine_threshold})"
                 )
                 if pending.line_count >= combine_threshold:

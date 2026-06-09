@@ -186,4 +186,4 @@ During conversion the tool also:
 cd /root/repo_convert/repos
 zip -r gacciza-submission.zip gacciza
 
-zip -r gmnoiia-submission.zip gmnoiia
+zip -r turenou-submission.zip turenou

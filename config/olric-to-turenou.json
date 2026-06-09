@@ -55,7 +55,7 @@
     ".github/"
   ],
   "preserve_commit_dates": true,
-  "combine_commits_below_lines": 300,
+  "combine_commits_below_lines": 500,
   "skip_empty_commits": true,
   "skip_merge_commits": true,
   "remove_comments": true,

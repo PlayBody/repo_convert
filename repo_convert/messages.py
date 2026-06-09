@@ -10,6 +10,8 @@ _DOC_SUBJECT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_RENAME_SUBJECT_RE = re.compile(r"\brename(?:d|s|ing)?\b", re.IGNORECASE)
+
 _DOC_PHRASE_RES = (
     re.compile(r"\breadme(?:_\w+)?(?:\.md)?\b", re.IGNORECASE),
     re.compile(r"\bchangelog\b", re.IGNORECASE),
@@ -84,12 +86,18 @@ def _has_code_change_hint(message: str) -> bool:
     return len(message.strip()) >= 24
 
 
+def is_rename_subject(message: str) -> bool:
+    return bool(_RENAME_SUBJECT_RE.search(message.strip()))
+
+
 def should_drop_subject(
     original: str,
     sanitized: str,
     exclude_globs: list[str],
 ) -> bool:
     if not sanitized.strip():
+        return True
+    if is_rename_subject(original) or is_rename_subject(sanitized):
         return True
     if is_doc_only_subject(original, exclude_globs):
         return True
@@ -221,6 +229,8 @@ def _fallback_commit_message(
 ) -> str:
     for subject in subjects:
         replaced = apply_replacements(subject, replacements)
+        if is_rename_subject(replaced):
+            continue
         generic = re.sub(
             r"(?i)\b(?:readme|\.md|markdown|documentation|changelog|license|examples?)\b",
             "",
