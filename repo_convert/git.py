@@ -242,7 +242,25 @@ def rename_tracked_paths(repo: Path, renames: list[tuple[str, str]]) -> int:
     return applied
 
 
-def apply_patch(repo: Path, patch: str) -> None:
+def apply_patch(
+    repo: Path,
+    patch: str,
+    *,
+    keep_only_files: dict[str, list[str]] | None = None,
+    replacements: list[tuple[str, str]] | None = None,
+) -> None:
+    from repo_convert.patch import filter_patch_for_target
+
+    tracked = set(list_tracked_files(repo))
+    patch = filter_patch_for_target(
+        patch,
+        tracked,
+        keep_only_files,
+        replacements,
+    )
+    if not patch.strip():
+        return
+
     normalized = patch.replace("\r\n", "\n").replace("\r", "\n")
     with tempfile.NamedTemporaryFile(
         mode="w",

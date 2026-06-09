@@ -138,6 +138,8 @@ python convert.py config/hertz-to-suranzu.json --force
 
 python convert.py config/olric-to-turenou.json --force
 
+python convert.py config/dkron-to-mippo.json --force
+
 
 python convert.py config/doctor_dignity-to-gmnoiia-messages.json --force
 ```
@@ -187,3 +189,5 @@ cd /root/repo_convert/repos
 zip -r gacciza-submission.zip gacciza
 
 zip -r turenou-submission.zip turenou
+
+zip -r mippo-submission.zip mippo

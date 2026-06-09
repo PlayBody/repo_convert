@@ -26,7 +26,7 @@ from repo_convert.messages import (
     prepare_commit_message,
     strip_doc_references,
 )
-from repo_convert.paths import collect_path_renames
+from repo_convert.paths import collect_path_renames, trim_keep_only_files
 from repo_convert.message_rewrite import (
     active_rewrite_settings,
     create_message_rewriter,
@@ -135,6 +135,16 @@ class Converter:
             total += applied
         return total
 
+    def _trim_keep_only_files(self, target: Path) -> int:
+        if not self.config.keep_only_files:
+            return 0
+
+        return trim_keep_only_files(
+            target,
+            self.config.keep_only_files,
+            self.config.replacements,
+        )
+
     def prepare_target(self, *, force: bool) -> None:
         target = self.config.target_repo
         if target.exists():
@@ -209,14 +219,18 @@ class Converter:
             )
             return last_commit, progress, 0
 
-        apply_patch(target, patch)
+        apply_patch(
+            target,
+            patch,
+            keep_only_files=self.config.keep_only_files,
+            replacements=self.config.replacements,
+        )
         self._strip_comments_from_staged(target)
         paths_renamed = self._rename_matching_paths(target)
+        files_trimmed = self._trim_keep_only_files(target)
         if not has_staged_changes(target):
-            raise GitError(
-                f"Combined patch for commits ending at {last_commit[:8]} "
-                "produced no staged changes"
-            )
+            print(f"{progress} -> skipped (no applicable changes)")
+            return last_commit, progress, paths_renamed
 
         create_commit(
             target,
@@ -228,6 +242,8 @@ class Converter:
         print(f"{progress} -> committed ({author.name})")
         if paths_renamed:
             print(f"  renamed {paths_renamed} path(s)")
+        if files_trimmed:
+            print(f"  trimmed {files_trimmed} file(s) (keep_only_files)")
         return last_commit, progress, paths_renamed
 
     def convert(
@@ -403,6 +419,10 @@ class Converter:
             f"{self.config.combine_commits_below_lines}"
         )
         print(f"Rename paths from replacements: {self.config.rename_paths}")
+        if self.config.keep_only_files:
+            print("Keep only files:")
+            for directory, filenames in self.config.keep_only_files.items():
+                print(f"  - {directory}: {', '.join(filenames)}")
         rewrite_settings = active_rewrite_settings(self.config)
         provider = rewrite_provider_name(self.config)
         if rewrite_settings and provider:

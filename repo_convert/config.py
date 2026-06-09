@@ -52,6 +52,7 @@ class Config:
     remove_comments: bool = False
     combine_commits_below_lines: int = 100
     rename_paths: bool = True
+    keep_only_files: dict[str, list[str]] = field(default_factory=dict)
     ollama: OllamaSettings | None = None
     openrouter: OpenRouterSettings | None = None
 
@@ -135,6 +136,7 @@ class Config:
             remove_comments=data.get("remove_comments", False),
             combine_commits_below_lines=data.get("combine_commits_below_lines", 100),
             rename_paths=data.get("rename_paths", True),
+            keep_only_files=data.get("keep_only_files", {}),
             ollama=ollama_settings,
             openrouter=openrouter_settings,
         )

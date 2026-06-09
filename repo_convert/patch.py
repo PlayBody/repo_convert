@@ -179,6 +179,116 @@ def filter_patch(patch: str, exclude_globs: list[str]) -> str:
     return "".join(kept)
 
 
+def section_is_delete(section: str) -> bool:
+    if "deleted file mode" in section:
+        return True
+    return any(line.strip() == "+++ /dev/null" for line in section.splitlines())
+
+
+def section_is_new_file(section: str) -> bool:
+    if "new file mode" in section:
+        return True
+    return any(line.strip() == "--- /dev/null" for line in section.splitlines())
+
+
+def section_source_path(section: str) -> str | None:
+    return section_old_path(section)
+
+
+def section_old_path(section: str) -> str | None:
+    for line in section.splitlines():
+        if line.startswith("--- ") and line.strip() != "--- /dev/null":
+            return line[4:].strip()
+        if line.startswith("diff --git "):
+            parts = line.split()
+            if len(parts) >= 3:
+                return parts[2][2:]
+    return None
+
+
+def section_new_path(section: str) -> str | None:
+    for line in section.splitlines():
+        if line.startswith("+++ ") and line.strip() != "+++ /dev/null":
+            return line[4:].strip()
+    return None
+
+
+def _relative_in_keep_only_dir(path: str, target_dir: str) -> str | None:
+    if path == target_dir:
+        return ""
+    prefix = f"{target_dir}/"
+    if path.startswith(prefix):
+        return path[len(prefix) :]
+    return None
+
+
+def section_blocked_by_keep_only(
+    section: str,
+    rules: list[tuple[str, set[str]]],
+) -> bool:
+    if not rules:
+        return False
+
+    for path in _file_paths(section):
+        for target_dir, keep_names in rules:
+            relative = _relative_in_keep_only_dir(path, target_dir)
+            if relative is None:
+                continue
+            if relative not in keep_names:
+                return True
+    return False
+
+
+def _build_keep_only_rules(
+    keep_only: dict[str, list[str]] | None,
+    replacements: list[tuple[str, str]] | None,
+) -> list[tuple[str, set[str]]]:
+    if not keep_only or replacements is None:
+        return []
+
+    from repo_convert.paths import transform_path
+
+    rules: list[tuple[str, set[str]]] = []
+    for source_dir, filenames in keep_only.items():
+        target_dir = transform_path(
+            source_dir.rstrip("/").replace("\\", "/"),
+            replacements,
+        )
+        rules.append((target_dir, set(filenames)))
+    return rules
+
+
+def filter_patch_for_target(
+    patch: str,
+    tracked_files: set[str],
+    keep_only: dict[str, list[str]] | None = None,
+    replacements: list[tuple[str, str]] | None = None,
+) -> str:
+    if not patch.strip():
+        return patch
+
+    rules = _build_keep_only_rules(keep_only, replacements)
+    kept: list[str] = []
+    for section in split_patch_sections(patch):
+        if section_blocked_by_keep_only(section, rules):
+            continue
+
+        if section_is_new_file(section):
+            kept.append(section)
+            continue
+
+        old_path = section_old_path(section)
+        if old_path and tracked_files and old_path not in tracked_files:
+            continue
+
+        kept.append(section)
+    return "".join(kept)
+
+
+def filter_patch_for_tracked_files(patch: str, tracked_files: set[str]) -> str:
+    return filter_patch_for_target(patch, tracked_files)
+
+
 def count_patch_change_lines(patch: str) -> int:
     count = 0
     for line in patch.splitlines():

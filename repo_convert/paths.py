@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from repo_convert.patch import _matches_excluded_path
 
 
@@ -80,3 +82,36 @@ def collect_path_renames(
 
     renames.sort(key=lambda pair: pair[0].count("/"))
     return renames
+
+
+def trim_keep_only_files(
+    repo: Path,
+    keep_only: dict[str, list[str]],
+    replacements: list[tuple[str, str]],
+) -> int:
+    if not keep_only:
+        return 0
+
+    from repo_convert.git import list_tracked_files, run_git
+
+    rules: list[tuple[str, set[str]]] = []
+    for source_dir, filenames in keep_only.items():
+        target_dir = transform_path(source_dir.rstrip("/").replace("\\", "/"), replacements)
+        rules.append((target_dir, set(filenames)))
+
+    removed = 0
+    for rel_path in list(list_tracked_files(repo)):
+        for target_dir, keep_names in rules:
+            if rel_path == target_dir:
+                relative = ""
+            elif rel_path.startswith(f"{target_dir}/"):
+                relative = rel_path[len(target_dir) + 1 :]
+            else:
+                continue
+
+            if relative not in keep_names:
+                run_git(repo, ["rm", "-rf", "--", rel_path])
+                removed += 1
+            break
+
+    return removed
