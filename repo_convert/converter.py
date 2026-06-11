@@ -9,17 +9,20 @@ from repo_convert.config import Author, Config, WeightedAuthorPicker
 from repo_convert.git import (
     GitError,
     apply_patch,
+    bootstrap_target_from_source,
     commit_info,
     create_commit,
+    ensure_main_branch,
     has_staged_changes,
     init_repo,
     list_commits,
     list_staged_files,
-    ensure_main_branch,
-    optimize_repo,
     list_tracked_files,
+    optimize_repo,
     rename_tracked_paths,
+    resolve_commit_index,
     stage_files,
+    target_has_commits,
 )
 from repo_convert.messages import (
     is_rename_subject,
@@ -37,6 +40,7 @@ from repo_convert.patch import (
     count_patch_change_lines,
     prepare_commit_patch,
 )
+from repo_convert.images import apply_image_patch_ops, replace_staged_images
 
 
 @dataclass
@@ -162,13 +166,24 @@ class Converter:
 
         init_repo(target)
 
+    def _window_start_index(self, source: Path, all_commits: list[str]) -> int:
+        if self.config.convert_from:
+            return resolve_commit_index(
+                source,
+                self.config.convert_from,
+                all_commits,
+            )
+        if self.config.tail_commits:
+            return max(0, len(all_commits) - self.config.tail_commits)
+        return 0
+
     def _prepare_patch(
         self,
         source: Path,
         commit: str,
         last_applied: str | None,
         exclude_args: list[str],
-    ) -> str:
+    ) -> tuple[str, list[tuple[str, str]]]:
         return prepare_commit_patch(
             source,
             commit,
@@ -177,6 +192,7 @@ class Converter:
             self.config.replacements,
             self.config.exclude_globs,
             remove_comments=self.config.remove_comments,
+            placeholder_images=self.config.placeholder_images,
         )
 
     def _commit_batch(
@@ -190,8 +206,8 @@ class Converter:
         dry_run: bool,
     ) -> tuple[str, str, int]:
         last_commit = batch.commits[-1]
-        patch = self._prepare_patch(source, last_commit, last_applied, exclude_args)
-        if not patch.strip():
+        patch, image_ops = self._prepare_patch(source, last_commit, last_applied, exclude_args)
+        if not patch.strip() and not image_ops:
             raise GitError(
                 f"Combined patch for commits ending at {last_commit[:8]} is empty"
             )
@@ -225,6 +241,10 @@ class Converter:
             keep_only_files=self.config.keep_only_files,
             replacements=self.config.replacements,
         )
+        images_replaced = 0
+        if self.config.placeholder_images:
+            images_replaced += apply_image_patch_ops(target, image_ops)
+            images_replaced += replace_staged_images(target)
         self._strip_comments_from_staged(target)
         paths_renamed = self._rename_matching_paths(target)
         files_trimmed = self._trim_keep_only_files(target)
@@ -244,6 +264,8 @@ class Converter:
             print(f"  renamed {paths_renamed} path(s)")
         if files_trimmed:
             print(f"  trimmed {files_trimmed} file(s) (keep_only_files)")
+        if images_replaced:
+            print(f"  replaced {images_replaced} image(s) with 1x1 placeholder(s)")
         return last_commit, progress, paths_renamed
 
     def convert(
@@ -267,14 +289,38 @@ class Converter:
         self._ensure_message_rewriter()
 
         all_commits = list_commits(source, skip_merges=self.config.skip_merge_commits)
+        window_start = self._window_start_index(source, all_commits)
+        if start_at == 0:
+            start_at = window_start
+
         last_applied: str | None = None
         if start_at:
             if start_at >= len(all_commits):
                 raise GitError(
-                    f"--start-at {start_at} is out of range; source has {len(all_commits)} commits"
+                    f"start index {start_at} is out of range; source has {len(all_commits)} commits"
                 )
             last_applied = all_commits[start_at - 1]
             commits = all_commits[start_at:]
+            if not dry_run and not target_has_commits(target):
+                base_info = commit_info(source, last_applied)
+                author = self._pick_author()
+                print(
+                    "Bootstrapping target from source commit "
+                    f"{last_applied[:8]} ({base_info['subject'][:60]})"
+                )
+                bootstrap_target_from_source(
+                    target,
+                    source,
+                    last_applied,
+                    exclude_globs=self.config.exclude_globs,
+                    replacements=self.config.replacements,
+                    keep_only_files=self.config.keep_only_files or None,
+                    remove_comments=self.config.remove_comments,
+                    placeholder_images=self.config.placeholder_images,
+                    author_name=author.name,
+                    author_email=author.email,
+                )
+                self._rename_matching_paths(target)
         else:
             commits = all_commits
         if limit is not None:
@@ -320,7 +366,7 @@ class Converter:
 
         for index, commit in enumerate(commits, start=1):
             info = commit_info(source, commit)
-            patch = self._prepare_patch(source, commit, last_applied, exclude_args)
+            patch, image_ops = self._prepare_patch(source, commit, last_applied, exclude_args)
 
             display_message = apply_replacements(
                 info["subject"],
@@ -328,13 +374,15 @@ class Converter:
             )
             progress = f"[{index}/{stats['total']}] {commit[:8]} {display_message[:72]}"
 
-            if not patch.strip():
+            if not patch.strip() and not image_ops:
                 stats["skipped_empty"] += 1
                 print(f"{progress} -> skipped (no code changes)")
                 last_applied = commit
                 continue
 
             line_count = count_patch_change_lines(patch)
+            if image_ops:
+                line_count += len(image_ops)
             rename_subject = is_rename_subject(
                 apply_replacements(info["subject"], self.config.replacements)
             )
@@ -419,10 +467,19 @@ class Converter:
             f"{self.config.combine_commits_below_lines}"
         )
         print(f"Rename paths from replacements: {self.config.rename_paths}")
+        print(f"Placeholder images: {self.config.placeholder_images}")
         if self.config.keep_only_files:
             print("Keep only files:")
             for directory, filenames in self.config.keep_only_files.items():
                 print(f"  - {directory}: {', '.join(filenames)}")
+        if self.config.convert_from:
+            print(f"Convert from commit: {self.config.convert_from}")
+        if self.config.tail_commits:
+            window_start = max(0, len(commits) - self.config.tail_commits)
+            print(
+                f"Tail commits: {self.config.tail_commits} "
+                f"(window starts at index {window_start}, commit {commits[window_start][:8]})"
+            )
         rewrite_settings = active_rewrite_settings(self.config)
         provider = rewrite_provider_name(self.config)
         if rewrite_settings and provider:

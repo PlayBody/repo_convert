@@ -274,6 +274,9 @@ def filter_patch_for_target(
             continue
 
         if section_is_new_file(section):
+            new_path = section_new_path(section)
+            if new_path and tracked_files and new_path in tracked_files:
+                continue
             kept.append(section)
             continue
 
@@ -301,10 +304,75 @@ def count_patch_change_lines(patch: str) -> int:
     return count
 
 
+def _merge_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    if not ranges:
+        return []
+    ranges.sort()
+    merged = [ranges[0]]
+    for start, end in ranges[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _protected_ranges(
+    text: str,
+    old: str,
+    replacements: list[tuple[str, str]],
+) -> list[tuple[int, int]]:
+    ranges: list[tuple[int, int]] = []
+    for longer_old, _ in replacements:
+        if len(longer_old) <= len(old) or old not in longer_old:
+            continue
+        start = 0
+        while True:
+            idx = text.find(longer_old, start)
+            if idx == -1:
+                break
+            ranges.append((idx, idx + len(longer_old)))
+            start = idx + 1
+    return _merge_ranges(ranges)
+
+
+def _replace_excluding_longer_containers(
+    text: str,
+    old: str,
+    new: str,
+    replacements: list[tuple[str, str]],
+) -> str:
+    if not old:
+        return text
+    protected = _protected_ranges(text, old, replacements)
+    if not protected:
+        return text.replace(old, new)
+
+    parts: list[str] = []
+    pos = 0
+    while True:
+        idx = text.find(old, pos)
+        if idx == -1:
+            parts.append(text[pos:])
+            break
+        blocked = any(
+            range_start <= idx and idx + len(old) <= range_end
+            for range_start, range_end in protected
+        )
+        parts.append(text[pos:idx])
+        parts.append(text[idx : idx + len(old)] if blocked else new)
+        pos = idx + len(old)
+    return "".join(parts)
+
+
 def apply_replacements(text: str, replacements: list[tuple[str, str]]) -> str:
+    if not replacements:
+        return text
+    ordered = sorted(replacements, key=lambda pair: len(pair[0]), reverse=True)
     result = text
-    for old, new in replacements:
-        result = result.replace(old, new)
+    for old, new in ordered:
+        result = _replace_excluding_longer_containers(result, old, new, ordered)
     return result
 
 
@@ -363,6 +431,48 @@ def transform_patch(
     return transform_patch_paths("".join(sections), replacements)
 
 
+def _target_section_path(section: str, replacements: list[tuple[str, str]]) -> str | None:
+    from repo_convert.paths import transform_path
+
+    path = _section_path(section)
+    if not path:
+        return None
+    return transform_path(path, replacements)
+
+
+def _image_patch_op(section: str) -> str:
+    if "+++ /dev/null" in section or "deleted file mode" in section:
+        return "delete"
+    if "--- /dev/null" in section or "new file mode" in section:
+        return "add"
+    return "modify"
+
+
+def neutralize_image_binary_patches(
+    patch: str,
+    replacements: list[tuple[str, str]],
+) -> tuple[str, list[tuple[str, str]]]:
+    from repo_convert.images import is_image_path
+
+    if not patch.strip():
+        return "", []
+
+    image_ops: list[tuple[str, str]] = []
+    kept_sections: list[str] = []
+    for section in split_patch_sections(patch):
+        target_path = _target_section_path(section, replacements)
+        if BINARY_RE.search(section):
+            if target_path and is_image_path(target_path):
+                image_ops.append((target_path, _image_patch_op(section)))
+            continue
+        if target_path and is_image_path(target_path):
+            image_ops.append((target_path, _image_patch_op(section)))
+            continue
+        kept_sections.append(section)
+
+    return "".join(kept_sections), image_ops
+
+
 def prepare_commit_patch(
     repo: Path,
     commit: str,
@@ -372,20 +482,25 @@ def prepare_commit_patch(
     exclude_globs: list[str],
     *,
     remove_comments: bool = False,
-) -> str:
+    placeholder_images: bool = False,
+) -> tuple[str, list[tuple[str, str]]]:
     raw_patch = get_commit_patch(repo, commit, base_commit, exclude_args)
     if not remove_comments:
-        return transform_patch(raw_patch, replacements, exclude_globs)
+        patch = transform_patch(raw_patch, replacements, exclude_globs)
+    else:
+        patch = build_comment_aware_patch(
+            repo,
+            commit,
+            base_commit,
+            exclude_args,
+            replacements,
+            exclude_globs,
+            raw_patch,
+        )
 
-    return build_comment_aware_patch(
-        repo,
-        commit,
-        base_commit,
-        exclude_args,
-        replacements,
-        exclude_globs,
-        raw_patch,
-    )
+    if placeholder_images:
+        return neutralize_image_binary_patches(patch, replacements)
+    return patch, []
 
 
 def build_comment_aware_patch(
@@ -517,8 +632,13 @@ def _build_file_diffs(
     )
     from repo_convert.paths import transform_path
 
+    old_exists = (
+        base_commit is not None
+        and old_read_path is not None
+        and tree_entry_type(repo, base_commit, old_read_path) == "blob"
+    )
     target_path = transform_path(diff_path, replacements)
-    section = _unified_diff(target_path, old_text, new_text)
+    section = _unified_diff(target_path, old_text, new_text, old_exists=old_exists)
     return [section] if section else []
 
 
@@ -549,12 +669,18 @@ def _transform_file_text(
     return strip_comments_from_file(text, rel_path)
 
 
-def _unified_diff(rel_path: str, old_text: str, new_text: str) -> str:
+def _unified_diff(
+    rel_path: str,
+    old_text: str,
+    new_text: str,
+    *,
+    old_exists: bool = False,
+) -> str:
     if old_text == new_text:
         return ""
 
-    is_new = not old_text and bool(new_text)
-    is_deleted = bool(old_text) and not new_text
+    is_new = not old_exists and bool(new_text)
+    is_deleted = old_exists and not new_text
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp = Path(tmp_dir)

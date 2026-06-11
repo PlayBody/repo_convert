@@ -42,6 +42,40 @@ def list_commits(repo: Path, *, skip_merges: bool = False) -> list[str]:
     return [line.strip() for line in output.splitlines() if line.strip()]
 
 
+def resolve_commit_index(repo: Path, ref: str, commits: list[str]) -> int:
+    ref = ref.strip()
+    if not ref:
+        raise GitError("convert_from must not be empty")
+
+    for index, commit in enumerate(commits):
+        if commit == ref or commit.startswith(ref):
+            return index
+
+    try:
+        resolved = run_git(repo, ["rev-parse", "--verify", ref]).strip()
+    except GitError as exc:
+        raise GitError(f"convert_from commit not found: {ref}") from exc
+
+    for index, commit in enumerate(commits):
+        if commit == resolved:
+            return index
+
+    raise GitError(
+        f"convert_from {ref} resolves to {resolved[:8]}, "
+        "which is not in the replay commit list"
+    )
+
+
+def target_has_commits(repo: Path) -> bool:
+    if not (repo / ".git").exists():
+        return False
+    result = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--verify", "HEAD"],
+        capture_output=True,
+    )
+    return result.returncode == 0
+
+
 def commit_info(repo: Path, commit: str) -> dict[str, str]:
     output = run_git(
         repo,
@@ -331,3 +365,64 @@ def stage_files(repo: Path, paths: list[str]) -> None:
 def optimize_repo(repo: Path) -> None:
     run_git(repo, ["fsck"])
     run_git(repo, ["gc", "--prune=now"])
+
+
+def bootstrap_target_from_source(
+    target: Path,
+    source: Path,
+    base_commit: str,
+    *,
+    exclude_globs: list[str],
+    replacements: list[tuple[str, str]],
+    keep_only_files: dict[str, list[str]] | None = None,
+    remove_comments: bool = False,
+    placeholder_images: bool = False,
+    author_name: str,
+    author_email: str,
+) -> None:
+    from repo_convert.comments import strip_comments_from_file
+    from repo_convert.images import replace_image_bytes
+    from repo_convert.patch import _is_binary_blob, _matches_excluded_path, apply_replacements
+    from repo_convert.paths import transform_path, trim_keep_only_files
+
+    output = run_git(source, ["ls-tree", "-r", "--name-only", base_commit])
+    rel_paths = [line.strip() for line in output.splitlines() if line.strip()]
+
+    for rel_path in rel_paths:
+        if _matches_excluded_path(rel_path, exclude_globs):
+            continue
+        if tree_entry_type(source, base_commit, rel_path) != "blob":
+            continue
+
+        data = read_file_at_commit(source, base_commit, rel_path)
+        if data is None:
+            continue
+
+        dst_rel = transform_path(rel_path, replacements)
+        dst_path = target / dst_rel
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+
+        if _is_binary_blob(data):
+            if placeholder_images:
+                data = replace_image_bytes(dst_rel, data)
+            dst_path.write_bytes(data)
+            continue
+
+        text = data.decode("utf-8", errors="replace")
+        text = apply_replacements(text, replacements)
+        if remove_comments:
+            text = strip_comments_from_file(text, dst_rel)
+        dst_path.write_text(text, encoding="utf-8", newline="\n")
+
+    run_git(target, ["add", "-A"])
+    if keep_only_files:
+        trim_keep_only_files(target, keep_only_files, replacements)
+
+    base_info = commit_info(source, base_commit)
+    create_commit(
+        target,
+        f"bootstrap: snapshot before {base_commit[:8]}",
+        author_name,
+        author_email,
+        base_info["author_date"],
+    )

@@ -52,7 +52,10 @@ class Config:
     remove_comments: bool = False
     combine_commits_below_lines: int = 100
     rename_paths: bool = True
+    placeholder_images: bool = False
     keep_only_files: dict[str, list[str]] = field(default_factory=dict)
+    tail_commits: int | None = None
+    convert_from: str | None = None
     ollama: OllamaSettings | None = None
     openrouter: OpenRouterSettings | None = None
 
@@ -136,7 +139,10 @@ class Config:
             remove_comments=data.get("remove_comments", False),
             combine_commits_below_lines=data.get("combine_commits_below_lines", 100),
             rename_paths=data.get("rename_paths", True),
+            placeholder_images=data.get("placeholder_images", False),
             keep_only_files=data.get("keep_only_files", {}),
+            tail_commits=_parse_optional_positive_int(data.get("tail_commits")),
+            convert_from=data.get("convert_from"),
             ollama=ollama_settings,
             openrouter=openrouter_settings,
         )
@@ -167,3 +173,12 @@ def _parse_authors(data: dict) -> list[Author]:
         ]
 
     raise ValueError("Config must include authors (or legacy author)")
+
+
+def _parse_optional_positive_int(value: object) -> int | None:
+    if value is None:
+        return None
+    parsed = int(value)
+    if parsed <= 0:
+        raise ValueError("tail_commits must be a positive integer")
+    return parsed

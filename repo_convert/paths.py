@@ -6,10 +6,9 @@ from repo_convert.patch import _matches_excluded_path
 
 
 def transform_path(path: str, replacements: list[tuple[str, str]]) -> str:
-    result = path.replace("\\", "/")
-    for old, new in replacements:
-        result = result.replace(old, new)
-    return result
+    from repo_convert.patch import apply_replacements
+
+    return apply_replacements(path.replace("\\", "/"), replacements)
 
 
 def _build_path_map(

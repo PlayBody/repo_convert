@@ -113,6 +113,9 @@ Example: `config/hertz-to-suranzu.json`
 | `preserve_commit_dates` | Keep original author dates; committer dates match author dates |
 | `combine_commits_below_lines` | Merge consecutive small commits until combined diff reaches this line count (0 disables) |
 | `rename_paths` | Rename tracked file/directory paths using the same `replacements` rules (default: true) |
+| `placeholder_images` | Replace PNG/JPEG/GIF/WebP/BMP/ICO/TIFF files with minimal 1×1 placeholders during conversion (default: false) |
+| `tail_commits` | Only convert the last N source commits (skips older history to shrink `.git`) |
+| `convert_from` | Start conversion at this source commit hash/prefix instead of the beginning (overrides `tail_commits` when both set) |
 | `skip_merge_commits` | Skip merge commits in replay order |
 | `remove_comments` | Remove full-line / block comments (keeps functional directives: Go `//go:build`, TS `/// <reference>`, Python `# type:`, etc.) |
 | `ollama.enabled` | Enable local Ollama commit message rewrite |
@@ -140,8 +143,8 @@ python convert.py config/olric-to-turenou.json --force
 
 python convert.py config/dkron-to-mippo.json --force
 
+python convert.py config/goyave-to-zarcyuro.json --force
 
-python convert.py config/doctor_dignity-to-gmnoiia-messages.json --force
 ```
 
 ## Preserved functional directives (`remove_comments: true`)
@@ -173,6 +176,22 @@ This compacts the repository and helps avoid upload issues when pushing `suranzu
 
 The target repo always uses branch **`main`** (`git init -b main`). Any leftover `master` branch is renamed or removed at the end of conversion.
 
+### Truncated history (`tail_commits` / `convert_from`)
+
+To shrink the uploaded `.git` (old blobs such as vendored assets never enter the target repo), set either:
+
+```json
+"tail_commits": 1000
+```
+
+or an explicit source commit:
+
+```json
+"convert_from": "f06717c4"
+```
+
+The tool bootstraps the target tree from the source snapshot **before** the window, then replays only commits from that point to `HEAD`. Silver task `base_commit` values must fall inside the converted window.
+
 During conversion the tool also:
 
 - Sets **committer dates** to match each commit's author date (not the conversion day)
@@ -191,3 +210,5 @@ zip -r gacciza-submission.zip gacciza
 zip -r turenou-submission.zip turenou
 
 zip -r mippo-submission.zip mippo
+
+zip -r zarcyuro-submission.zip zarcyuro
