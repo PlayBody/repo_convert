@@ -101,6 +101,11 @@ def commit_info(repo: Path, commit: str) -> dict[str, str]:
     }
 
 
+def first_parent(repo: Path, commit: str) -> str | None:
+    parents = commit_info(repo, commit)["parents"].split()
+    return parents[0] if parents and parents[0] else None
+
+
 def read_file_at_commit(repo: Path, commit: str, rel_path: str) -> bytes | None:
     entry_type = tree_entry_type(repo, commit, rel_path)
     if entry_type in {"tree", "commit"}:

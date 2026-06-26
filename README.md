@@ -145,6 +145,9 @@ python convert.py config/dkron-to-mippo.json --force
 
 python convert.py config/goyave-to-zarcyuro.json --force
 
+
+python convert.py config/fantasy-to-alchimia.json --force
+
 ```
 
 ## Preserved functional directives (`remove_comments: true`)
@@ -212,3 +215,5 @@ zip -r turenou-submission.zip turenou
 zip -r mippo-submission.zip mippo
 
 zip -r zarcyuro-submission.zip zarcyuro
+
+zip -r usarah-submission.zip usarah

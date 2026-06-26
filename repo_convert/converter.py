@@ -13,6 +13,7 @@ from repo_convert.git import (
     commit_info,
     create_commit,
     ensure_main_branch,
+    first_parent,
     has_staged_changes,
     init_repo,
     list_commits,
@@ -181,13 +182,13 @@ class Converter:
         self,
         source: Path,
         commit: str,
-        last_applied: str | None,
         exclude_args: list[str],
     ) -> tuple[str, list[tuple[str, str]]]:
+        patch_base = first_parent(source, commit)
         return prepare_commit_patch(
             source,
             commit,
-            last_applied,
+            patch_base,
             exclude_args,
             self.config.replacements,
             self.config.exclude_globs,
@@ -201,16 +202,53 @@ class Converter:
         source: Path,
         target: Path,
         batch: _PendingBatch,
-        last_applied: str | None,
         exclude_args: list[str],
         dry_run: bool,
     ) -> tuple[str, str, int]:
         last_commit = batch.commits[-1]
-        patch, image_ops = self._prepare_patch(source, last_commit, last_applied, exclude_args)
-        if not patch.strip() and not image_ops:
-            raise GitError(
-                f"Combined patch for commits ending at {last_commit[:8]} is empty"
+        if dry_run:
+            patch_parts: list[str] = []
+            image_ops: list[tuple[str, str]] = []
+            for commit in batch.commits:
+                patch, ops = self._prepare_patch(source, commit, exclude_args)
+                if patch.strip():
+                    patch_parts.append(patch)
+                image_ops.extend(ops)
+            patch = "".join(patch_parts)
+            if not patch.strip() and not image_ops:
+                raise GitError(
+                    f"Combined patch for commits ending at {last_commit[:8]} is empty"
+                )
+            message = self._combine_messages(batch.subjects, dry_run=dry_run)
+            author = self._pick_author()
+            source_label = batch.commits[0][:8]
+            if len(batch.commits) > 1:
+                source_label = f"{batch.commits[0][:8]}..{last_commit[:8]}"
+            progress = f"{source_label} {message[:72]}"
+            if len(batch.commits) > 1:
+                progress = f"[combined x{len(batch.commits)}] {progress}"
+            file_count = patch.count("diff --git ")
+            line_count = count_patch_change_lines(patch)
+            print(
+                f"{progress} -> dry-run "
+                f"({file_count} file(s), {line_count} line(s), {author.name})"
             )
+            return last_commit, progress, 0
+
+        images_replaced = 0
+        for commit in batch.commits:
+            patch, image_ops = self._prepare_patch(source, commit, exclude_args)
+            if not patch.strip() and not image_ops:
+                continue
+            apply_patch(
+                target,
+                patch,
+                keep_only_files=self.config.keep_only_files,
+                replacements=self.config.replacements,
+            )
+            if self.config.placeholder_images:
+                images_replaced += apply_image_patch_ops(target, image_ops)
+                images_replaced += replace_staged_images(target)
 
         message = self._combine_messages(batch.subjects, dry_run=dry_run)
         author = self._pick_author()
@@ -226,25 +264,6 @@ class Converter:
         if len(batch.commits) > 1:
             progress = f"[combined x{len(batch.commits)}] {progress}"
 
-        if dry_run:
-            file_count = patch.count("diff --git ")
-            line_count = count_patch_change_lines(patch)
-            print(
-                f"{progress} -> dry-run "
-                f"({file_count} file(s), {line_count} line(s), {author.name})"
-            )
-            return last_commit, progress, 0
-
-        apply_patch(
-            target,
-            patch,
-            keep_only_files=self.config.keep_only_files,
-            replacements=self.config.replacements,
-        )
-        images_replaced = 0
-        if self.config.placeholder_images:
-            images_replaced += apply_image_patch_ops(target, image_ops)
-            images_replaced += replace_staged_images(target)
         self._strip_comments_from_staged(target)
         paths_renamed = self._rename_matching_paths(target)
         files_trimmed = self._trim_keep_only_files(target)
@@ -351,7 +370,6 @@ class Converter:
                     source=source,
                     target=target,
                     batch=pending,
-                    last_applied=last_applied,
                     exclude_args=exclude_args,
                     dry_run=dry_run,
                 )
@@ -366,7 +384,7 @@ class Converter:
 
         for index, commit in enumerate(commits, start=1):
             info = commit_info(source, commit)
-            patch, image_ops = self._prepare_patch(source, commit, last_applied, exclude_args)
+            patch, image_ops = self._prepare_patch(source, commit, exclude_args)
 
             display_message = apply_replacements(
                 info["subject"],
@@ -419,7 +437,6 @@ class Converter:
                     source=source,
                     target=target,
                     batch=batch,
-                    last_applied=last_applied,
                     exclude_args=exclude_args,
                     dry_run=dry_run,
                 )
