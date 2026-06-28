@@ -4,7 +4,6 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from repo_convert.comments import strip_comments_from_file
 from repo_convert.config import Author, Config, WeightedAuthorPicker
 from repo_convert.git import (
     GitError,
@@ -17,14 +16,12 @@ from repo_convert.git import (
     has_staged_changes,
     init_repo,
     list_commits,
-    list_staged_files,
     list_tracked_files,
     is_ancestor,
     is_merge_commit,
     optimize_repo,
     rename_tracked_paths,
     resolve_commit_index,
-    stage_files,
     sync_target_worktree_from_source,
     target_has_commits,
 )
@@ -104,29 +101,6 @@ class Converter:
     def _ensure_message_rewriter(self) -> None:
         if self.message_rewriter:
             self.message_rewriter.verify_connection()
-
-    def _strip_comments_from_staged(self, target: Path) -> None:
-        if not self.config.remove_comments:
-            return
-
-        restaged: list[str] = []
-        for rel_path in list_staged_files(target):
-            if _matches_keep_path(rel_path, self.config.keep):
-                continue
-            file_path = target / rel_path
-            if not file_path.is_file():
-                continue
-
-            original = file_path.read_text(encoding="utf-8", errors="replace")
-            cleaned = strip_comments_from_file(original, rel_path)
-            if cleaned == original:
-                continue
-
-            file_path.write_text(cleaned, encoding="utf-8")
-            restaged.append(rel_path)
-
-        if restaged:
-            stage_files(target, restaged)
 
     def _rename_matching_paths(self, target: Path) -> int:
         if not self.config.rename_paths or not self.config.replacements:
@@ -312,7 +286,6 @@ class Converter:
         if len(batch.commits) > 1:
             progress = f"[combined x{len(batch.commits)}] {progress}"
 
-        self._strip_comments_from_staged(target)
         paths_renamed = self._rename_matching_paths(target)
         files_trimmed = self._trim_keep_only_files(target)
         if not has_staged_changes(target):

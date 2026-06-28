@@ -527,6 +527,52 @@ def neutralize_image_binary_patches(
     return "".join(kept_sections), image_ops
 
 
+def _get_raw_section(filtered_raw: str, path: str) -> str | None:
+    if not filtered_raw or not path:
+        return None
+    for needle in (f"diff --git a/{path} b/{path}", f"diff --git a/{path} b/"):
+        idx = filtered_raw.find(needle)
+        if idx != -1:
+            end = filtered_raw.find("\ndiff --git ", idx + 1)
+            if end == -1:
+                return filtered_raw[idx:]
+            return filtered_raw[idx:end]
+    return None
+
+
+def _commit_needs_raw_patch(
+    repo: Path,
+    commit: str,
+    base_commit: str | None,
+    exclude_args: list[str],
+    exclude_globs: list[str],
+    keep_dirs: list[str],
+) -> bool:
+    changed_paths = list_changed_paths(repo, commit, base_commit, exclude_args)
+    for old_path, new_path in changed_paths:
+        rel_paths = {path for path in (old_path, new_path) if path}
+        if any(_matches_excluded_path(path, exclude_globs) for path in rel_paths):
+            continue
+        if any(_matches_keep_path(path, keep_dirs) for path in rel_paths):
+            return True
+        for path in rel_paths:
+            read_paths = {path}
+            if old_path:
+                read_paths.add(old_path)
+            if new_path:
+                read_paths.add(new_path)
+            for read_path in read_paths:
+                if base_commit and old_path and read_path in {old_path, path}:
+                    blob = read_file_at_commit(repo, base_commit, read_path)
+                    if _is_binary_blob(blob):
+                        return True
+                if read_path in {new_path, path}:
+                    blob = read_file_at_commit(repo, commit, read_path)
+                    if _is_binary_blob(blob):
+                        return True
+    return False
+
+
 def prepare_commit_patch(
     repo: Path,
     commit: str,
@@ -540,7 +586,17 @@ def prepare_commit_patch(
     keep_dirs: list[str] | None = None,
 ) -> tuple[str, list[tuple[str, str]]]:
     keep_dirs = keep_dirs or []
-    raw_patch = get_commit_patch(repo, commit, base_commit, exclude_args)
+    if remove_comments and not _commit_needs_raw_patch(
+        repo,
+        commit,
+        base_commit,
+        exclude_args,
+        exclude_globs,
+        keep_dirs,
+    ):
+        raw_patch = ""
+    else:
+        raw_patch = get_commit_patch(repo, commit, base_commit, exclude_args)
     if not remove_comments:
         patch = transform_patch(
             raw_patch,
@@ -582,11 +638,6 @@ def build_comment_aware_patch(
 ) -> str:
     keep_dirs = keep_dirs or []
     filtered_raw = filter_patch(raw_patch, exclude_globs)
-    raw_sections = {
-        _section_path(section): section
-        for section in split_patch_sections(filtered_raw)
-        if _section_path(section)
-    }
 
     changed_paths = list_changed_paths(repo, commit, base_commit, exclude_args)
     active_paths = [
@@ -614,79 +665,84 @@ def build_comment_aware_patch(
     )
 
     sections: list[str] = []
-    for old_path, new_path in changed_paths:
-        rel_paths = {path for path in (old_path, new_path) if path}
-        if any(_matches_excluded_path(path, exclude_globs) for path in rel_paths):
-            continue
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        diff_tmp = Path(tmp_dir)
+        for old_path, new_path in changed_paths:
+            rel_paths = {path for path in (old_path, new_path) if path}
+            if any(_matches_excluded_path(path, exclude_globs) for path in rel_paths):
+                continue
 
-        output_path = new_path or old_path
-        if output_path and any(_matches_keep_path(path, keep_dirs) for path in rel_paths):
-            section = (
-                raw_sections.get(output_path)
-                or (old_path and raw_sections.get(old_path))
-                or (new_path and raw_sections.get(new_path))
-            )
-            if section:
-                sections.append(section)
-            continue
-
-        if _skip_changed_path(
-            repo,
-            commit,
-            base_commit,
-            old_path,
-            new_path,
-            submodule_roots,
-        ):
-            continue
-
-        if old_path and new_path and old_path != new_path:
-            sections.extend(
-                _build_file_diffs(
-                    repo,
-                    base_commit,
-                    commit,
-                    old_path,
-                    old_path,
-                    None,
-                    replacements,
-                    raw_sections,
-                    keep_dirs=keep_dirs,
+            output_path = new_path or old_path
+            if output_path and any(_matches_keep_path(path, keep_dirs) for path in rel_paths):
+                section = (
+                    _get_raw_section(filtered_raw, output_path)
+                    or (old_path and _get_raw_section(filtered_raw, old_path))
+                    or (new_path and _get_raw_section(filtered_raw, new_path))
                 )
-            )
-            sections.extend(
-                _build_file_diffs(
-                    repo,
-                    base_commit,
-                    commit,
-                    new_path,
-                    None,
-                    new_path,
-                    replacements,
-                    raw_sections,
-                    keep_dirs=keep_dirs,
-                )
-            )
-            continue
+                if section:
+                    sections.append(section)
+                continue
 
-        if not output_path:
-            continue
-
-        read_old = old_path or output_path
-        read_new = new_path or output_path
-        sections.extend(
-            _build_file_diffs(
+            if _skip_changed_path(
                 repo,
-                base_commit,
                 commit,
-                output_path,
-                read_old if base_commit else None,
-                read_new,
-                replacements,
-                raw_sections,
-                keep_dirs=keep_dirs,
+                base_commit,
+                old_path,
+                new_path,
+                submodule_roots,
+            ):
+                continue
+
+            if old_path and new_path and old_path != new_path:
+                sections.extend(
+                    _build_file_diffs(
+                        repo,
+                        base_commit,
+                        commit,
+                        old_path,
+                        old_path,
+                        None,
+                        replacements,
+                        filtered_raw,
+                        keep_dirs=keep_dirs,
+                        diff_tmp_dir=diff_tmp,
+                    )
+                )
+                sections.extend(
+                    _build_file_diffs(
+                        repo,
+                        base_commit,
+                        commit,
+                        new_path,
+                        None,
+                        new_path,
+                        replacements,
+                        filtered_raw,
+                        keep_dirs=keep_dirs,
+                        diff_tmp_dir=diff_tmp,
+                    )
+                )
+                continue
+
+            if not output_path:
+                continue
+
+            read_old = old_path or output_path
+            read_new = new_path or output_path
+            sections.extend(
+                _build_file_diffs(
+                    repo,
+                    base_commit,
+                    commit,
+                    output_path,
+                    read_old if base_commit else None,
+                    read_new,
+                    replacements,
+                    filtered_raw,
+                    keep_dirs=keep_dirs,
+                    diff_tmp_dir=diff_tmp,
+                )
             )
-        )
 
     return transform_patch_paths("".join(sections), replacements, keep_dirs=keep_dirs)
 
@@ -699,13 +755,14 @@ def _build_file_diffs(
     old_read_path: str | None,
     new_read_path: str | None,
     replacements: list[tuple[str, str]],
-    raw_sections: dict[str, str],
+    filtered_raw: str,
     *,
     keep_dirs: list[str] | None = None,
+    diff_tmp_dir: Path | None = None,
 ) -> list[str]:
     keep_dirs = keep_dirs or []
     if _matches_keep_path(diff_path, keep_dirs):
-        section = raw_sections.get(diff_path)
+        section = _get_raw_section(filtered_raw, diff_path)
         return [section] if section else []
 
     old_blob = (
@@ -720,7 +777,7 @@ def _build_file_diffs(
     )
 
     if _is_binary_blob(old_blob) or _is_binary_blob(new_blob):
-        section = raw_sections.get(diff_path)
+        section = _get_raw_section(filtered_raw, diff_path)
         if section:
             transformed = apply_replacements(section, replacements)
             return [transform_patch_paths(transformed, replacements, keep_dirs=keep_dirs)]
@@ -738,13 +795,15 @@ def _build_file_diffs(
     )
     from repo_convert.paths import transform_path
 
-    old_exists = (
-        base_commit is not None
-        and old_read_path is not None
-        and tree_entry_type(repo, base_commit, old_read_path) == "blob"
-    )
+    old_exists = base_commit is not None and old_read_path is not None and old_blob is not None
     target_path = transform_path(diff_path, replacements)
-    section = _unified_diff(target_path, old_text, new_text, old_exists=old_exists)
+    section = _unified_diff(
+        target_path,
+        old_text,
+        new_text,
+        old_exists=old_exists,
+        diff_tmp_dir=diff_tmp_dir,
+    )
     return [section] if section else []
 
 
@@ -782,12 +841,38 @@ def _unified_diff(
     new_text: str,
     *,
     old_exists: bool = False,
+    diff_tmp_dir: Path | None = None,
 ) -> str:
     if old_text == new_text:
         return ""
 
     is_new = not old_exists and bool(new_text)
     is_deleted = old_exists and not new_text
+
+    if diff_tmp_dir is not None:
+        tmp = diff_tmp_dir
+        old_file = tmp / "old" / rel_path
+        new_file = tmp / "new" / rel_path
+        old_file.parent.mkdir(parents=True, exist_ok=True)
+        new_file.parent.mkdir(parents=True, exist_ok=True)
+        old_file.write_text(old_text, encoding="utf-8", newline="\n")
+        new_file.write_text(new_text, encoding="utf-8", newline="\n")
+
+        if is_new:
+            left, right = "/dev/null", str(new_file)
+        elif is_deleted:
+            left, right = str(old_file), "/dev/null"
+        else:
+            left, right = str(old_file), str(new_file)
+
+        result = subprocess.run(
+            ["git", "diff", "--no-index", "--patch", left, right],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        return _normalize_git_diff_output(result.stdout, rel_path)
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp = Path(tmp_dir)
