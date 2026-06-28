@@ -54,6 +54,7 @@ class _PendingBatch:
     subjects: list[str] = field(default_factory=list)
     author_dates: list[str] = field(default_factory=list)
     line_count: int = 0
+    patches: list[tuple[str, list[tuple[str, str]]]] = field(default_factory=list)
 
 
 class Converter:
@@ -218,8 +219,11 @@ class Converter:
         if dry_run:
             patch_parts: list[str] = []
             image_ops: list[tuple[str, str]] = []
-            for commit in batch.commits:
-                patch, ops = self._prepare_patch(source, commit, exclude_args)
+            for index, commit in enumerate(batch.commits):
+                if index < len(batch.patches):
+                    patch, ops = batch.patches[index]
+                else:
+                    patch, ops = self._prepare_patch(source, commit, exclude_args)
                 if patch.strip():
                     patch_parts.append(patch)
                 image_ops.extend(ops)
@@ -246,7 +250,7 @@ class Converter:
 
         images_replaced = 0
         running_base = replay_base
-        for commit in batch.commits:
+        for index, commit in enumerate(batch.commits):
             patch_base = first_parent(source, commit)
             if patch_base and patch_base != running_base:
                 if is_merge_commit(source, patch_base):
@@ -277,7 +281,10 @@ class Converter:
                         keep_dirs=self.config.keep,
                     )
 
-            patch, image_ops = self._prepare_patch(source, commit, exclude_args)
+            if index < len(batch.patches):
+                patch, image_ops = batch.patches[index]
+            else:
+                patch, image_ops = self._prepare_patch(source, commit, exclude_args)
             if not patch.strip() and not image_ops:
                 continue
             apply_patch(
@@ -502,6 +509,7 @@ class Converter:
                 pending.commits.append(commit)
                 pending.subjects.append(info["subject"])
                 pending.author_dates.append(info["author_date"])
+                pending.patches.append((patch, image_ops))
                 pending.line_count += line_count
                 queue_note = "rename, " if rename_subject else ""
                 print(
@@ -519,6 +527,7 @@ class Converter:
                 subjects=[info["subject"]],
                 author_dates=[info["author_date"]],
                 line_count=line_count,
+                patches=[(patch, image_ops)],
             )
             try:
                 last_commit, _, paths_renamed = self._commit_batch(
@@ -546,6 +555,9 @@ class Converter:
             stats["messages_rewritten"] = self.message_rewriter.stats["rewritten"]
             stats["messages_cached"] = self.message_rewriter.stats["cached"]
             stats["messages_fallback"] = self.message_rewriter.stats["fallback"]
+            flush_cache = getattr(self.message_rewriter, "flush_cache", None)
+            if callable(flush_cache):
+                flush_cache()
 
         if not dry_run:
             print()

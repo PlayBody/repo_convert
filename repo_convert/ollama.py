@@ -50,6 +50,7 @@ class MessageRewriter:
     def __init__(self, settings: OllamaSettings) -> None:
         self.settings = settings
         self._cache: dict[str, str] = {}
+        self._cache_dirty = False
         self.stats = {"rewritten": 0, "cached": 0, "fallback": 0}
         if settings.cache_file:
             self._load_cache(settings.cache_file)
@@ -77,6 +78,11 @@ class MessageRewriter:
             json.dumps(self._cache, indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
+        self._cache_dirty = False
+
+    def flush_cache(self) -> None:
+        if self._cache_dirty:
+            self._save_cache()
 
     def verify_connection(self) -> None:
         url = f"{self.settings.base_url.rstrip('/')}/api/tags"
@@ -127,7 +133,7 @@ class MessageRewriter:
 
         self._cache[message] = rewritten
         self.stats["rewritten"] += 1
-        self._save_cache()
+        self._cache_dirty = True
         return rewritten
 
     def _call_ollama(self, message: str) -> str:
