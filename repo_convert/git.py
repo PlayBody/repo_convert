@@ -106,6 +106,18 @@ def first_parent(repo: Path, commit: str) -> str | None:
     return parents[0] if parents and parents[0] else None
 
 
+def is_merge_commit(repo: Path, commit: str) -> bool:
+    return len(commit_info(repo, commit)["parents"].split()) > 1
+
+
+def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
+    result = subprocess.run(
+        ["git", "-C", str(repo), "merge-base", "--is-ancestor", ancestor, descendant],
+        capture_output=True,
+    )
+    return result.returncode == 0
+
+
 def read_file_at_commit(repo: Path, commit: str, rel_path: str) -> bytes | None:
     entry_type = tree_entry_type(repo, commit, rel_path)
     if entry_type in {"tree", "commit"}:
@@ -372,7 +384,7 @@ def optimize_repo(repo: Path) -> None:
     run_git(repo, ["gc", "--prune=now"])
 
 
-def bootstrap_target_from_source(
+def materialize_source_commit_tree(
     target: Path,
     source: Path,
     base_commit: str,
@@ -382,16 +394,24 @@ def bootstrap_target_from_source(
     keep_only_files: dict[str, list[str]] | None = None,
     remove_comments: bool = False,
     placeholder_images: bool = False,
-    author_name: str,
-    author_email: str,
+    keep_dirs: list[str] | None = None,
+    clear_extra_tracked: bool = False,
 ) -> None:
     from repo_convert.comments import strip_comments_from_file
     from repo_convert.images import replace_image_bytes
-    from repo_convert.patch import _is_binary_blob, _matches_excluded_path, apply_replacements
+    from repo_convert.patch import (
+        _is_binary_blob,
+        _matches_excluded_path,
+        _matches_keep_path,
+        apply_replacements,
+    )
     from repo_convert.paths import transform_path, trim_keep_only_files
+
+    keep_dirs = keep_dirs or []
 
     output = run_git(source, ["ls-tree", "-r", "--name-only", base_commit])
     rel_paths = [line.strip() for line in output.splitlines() if line.strip()]
+    expected_paths: set[str] = set()
 
     for rel_path in rel_paths:
         if _matches_excluded_path(rel_path, exclude_globs):
@@ -403,25 +423,89 @@ def bootstrap_target_from_source(
         if data is None:
             continue
 
-        dst_rel = transform_path(rel_path, replacements)
+        kept = _matches_keep_path(rel_path, keep_dirs)
+        dst_rel = rel_path if kept else transform_path(rel_path, replacements)
+        expected_paths.add(dst_rel)
         dst_path = target / dst_rel
         dst_path.parent.mkdir(parents=True, exist_ok=True)
 
         if _is_binary_blob(data):
-            if placeholder_images:
+            if placeholder_images and not kept:
                 data = replace_image_bytes(dst_rel, data)
             dst_path.write_bytes(data)
             continue
 
         text = data.decode("utf-8", errors="replace")
-        text = apply_replacements(text, replacements)
-        if remove_comments:
-            text = strip_comments_from_file(text, dst_rel)
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        if not kept:
+            text = apply_replacements(text, replacements)
+            if remove_comments:
+                text = strip_comments_from_file(text, dst_rel)
         dst_path.write_text(text, encoding="utf-8", newline="\n")
+
+    if clear_extra_tracked:
+        for rel_path in list_tracked_files(target):
+            if rel_path not in expected_paths:
+                run_git(target, ["rm", "-f", "--", rel_path])
 
     run_git(target, ["add", "-A"])
     if keep_only_files:
         trim_keep_only_files(target, keep_only_files, replacements)
+
+
+def sync_target_worktree_from_source(
+    target: Path,
+    source: Path,
+    base_commit: str,
+    *,
+    exclude_globs: list[str],
+    replacements: list[tuple[str, str]],
+    keep_only_files: dict[str, list[str]] | None = None,
+    remove_comments: bool = False,
+    placeholder_images: bool = False,
+    keep_dirs: list[str] | None = None,
+) -> None:
+    if target_has_commits(target):
+        run_git(target, ["reset", "--hard", "HEAD"])
+    materialize_source_commit_tree(
+        target,
+        source,
+        base_commit,
+        exclude_globs=exclude_globs,
+        replacements=replacements,
+        keep_only_files=keep_only_files,
+        remove_comments=remove_comments,
+        placeholder_images=placeholder_images,
+        keep_dirs=keep_dirs,
+        clear_extra_tracked=True,
+    )
+
+
+def bootstrap_target_from_source(
+    target: Path,
+    source: Path,
+    base_commit: str,
+    *,
+    exclude_globs: list[str],
+    replacements: list[tuple[str, str]],
+    keep_only_files: dict[str, list[str]] | None = None,
+    remove_comments: bool = False,
+    placeholder_images: bool = False,
+    keep_dirs: list[str] | None = None,
+    author_name: str,
+    author_email: str,
+) -> None:
+    materialize_source_commit_tree(
+        target,
+        source,
+        base_commit,
+        exclude_globs=exclude_globs,
+        replacements=replacements,
+        keep_only_files=keep_only_files,
+        remove_comments=remove_comments,
+        placeholder_images=placeholder_images,
+        keep_dirs=keep_dirs,
+    )
 
     base_info = commit_info(source, base_commit)
     create_commit(

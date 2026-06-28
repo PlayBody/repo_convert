@@ -19,10 +19,13 @@ from repo_convert.git import (
     list_commits,
     list_staged_files,
     list_tracked_files,
+    is_ancestor,
+    is_merge_commit,
     optimize_repo,
     rename_tracked_paths,
     resolve_commit_index,
     stage_files,
+    sync_target_worktree_from_source,
     target_has_commits,
 )
 from repo_convert.messages import (
@@ -40,6 +43,7 @@ from repo_convert.patch import (
     apply_replacements,
     count_patch_change_lines,
     prepare_commit_patch,
+    _matches_keep_path,
 )
 from repo_convert.images import apply_image_patch_ops, replace_staged_images
 
@@ -106,6 +110,8 @@ class Converter:
 
         restaged: list[str] = []
         for rel_path in list_staged_files(target):
+            if _matches_keep_path(rel_path, self.config.keep):
+                continue
             file_path = target / rel_path
             if not file_path.is_file():
                 continue
@@ -131,6 +137,7 @@ class Converter:
                 list_tracked_files(target),
                 self.config.replacements,
                 self.config.exclude_globs,
+                keep_dirs=self.config.keep,
             )
             if not renames:
                 break
@@ -194,6 +201,7 @@ class Converter:
             self.config.exclude_globs,
             remove_comments=self.config.remove_comments,
             placeholder_images=self.config.placeholder_images,
+            keep_dirs=self.config.keep,
         )
 
     def _commit_batch(
@@ -204,6 +212,7 @@ class Converter:
         batch: _PendingBatch,
         exclude_args: list[str],
         dry_run: bool,
+        replay_base: str | None = None,
     ) -> tuple[str, str, int]:
         last_commit = batch.commits[-1]
         if dry_run:
@@ -236,7 +245,38 @@ class Converter:
             return last_commit, progress, 0
 
         images_replaced = 0
+        running_base = replay_base
         for commit in batch.commits:
+            patch_base = first_parent(source, commit)
+            if patch_base and patch_base != running_base:
+                if is_merge_commit(source, patch_base):
+                    sync_target_worktree_from_source(
+                        target,
+                        source,
+                        patch_base,
+                        exclude_globs=self.config.exclude_globs,
+                        replacements=self.config.replacements,
+                        keep_only_files=self.config.keep_only_files or None,
+                        remove_comments=self.config.remove_comments,
+                        placeholder_images=self.config.placeholder_images,
+                        keep_dirs=self.config.keep,
+                    )
+                elif running_base and is_ancestor(source, patch_base, running_base):
+                    running_base = commit
+                    continue
+                else:
+                    sync_target_worktree_from_source(
+                        target,
+                        source,
+                        patch_base,
+                        exclude_globs=self.config.exclude_globs,
+                        replacements=self.config.replacements,
+                        keep_only_files=self.config.keep_only_files or None,
+                        remove_comments=self.config.remove_comments,
+                        placeholder_images=self.config.placeholder_images,
+                        keep_dirs=self.config.keep,
+                    )
+
             patch, image_ops = self._prepare_patch(source, commit, exclude_args)
             if not patch.strip() and not image_ops:
                 continue
@@ -249,6 +289,7 @@ class Converter:
             if self.config.placeholder_images:
                 images_replaced += apply_image_patch_ops(target, image_ops)
                 images_replaced += replace_staged_images(target)
+            running_base = commit
 
         message = self._combine_messages(batch.subjects, dry_run=dry_run)
         author = self._pick_author()
@@ -336,10 +377,27 @@ class Converter:
                     keep_only_files=self.config.keep_only_files or None,
                     remove_comments=self.config.remove_comments,
                     placeholder_images=self.config.placeholder_images,
+                    keep_dirs=self.config.keep,
                     author_name=author.name,
                     author_email=author.email,
                 )
                 self._rename_matching_paths(target)
+            elif not dry_run and target_has_commits(target):
+                print(
+                    "Aligning target tree with source commit "
+                    f"{last_applied[:8]} before resume..."
+                )
+                sync_target_worktree_from_source(
+                    target,
+                    source,
+                    last_applied,
+                    exclude_globs=self.config.exclude_globs,
+                    replacements=self.config.replacements,
+                    keep_only_files=self.config.keep_only_files or None,
+                    remove_comments=self.config.remove_comments,
+                    placeholder_images=self.config.placeholder_images,
+                    keep_dirs=self.config.keep,
+                )
         else:
             commits = all_commits
         if limit is not None:
@@ -357,25 +415,30 @@ class Converter:
             "messages_fallback": 0,
         }
 
+        tree_source_tip: str | None = last_applied
+
         pending: _PendingBatch | None = None
 
         def flush_pending() -> None:
-            nonlocal pending, last_applied
+            nonlocal pending, last_applied, tree_source_tip
             if pending is None:
                 return
 
             merged_count = len(pending.commits)
             try:
-                last_applied, _, paths_renamed = self._commit_batch(
+                last_commit, _, paths_renamed = self._commit_batch(
                     source=source,
                     target=target,
                     batch=pending,
                     exclude_args=exclude_args,
                     dry_run=dry_run,
+                    replay_base=tree_source_tip,
                 )
             except GitError:
                 raise
 
+            last_applied = last_commit
+            tree_source_tip = last_commit
             stats["applied"] += 1
             stats["paths_renamed"] += paths_renamed
             if merged_count > 1:
@@ -396,7 +459,32 @@ class Converter:
                 stats["skipped_empty"] += 1
                 print(f"{progress} -> skipped (no code changes)")
                 last_applied = commit
+                if tree_source_tip is None:
+                    tree_source_tip = commit
                 continue
+
+            patch_parent = first_parent(source, commit)
+            if patch_parent is None and tree_source_tip is not None:
+                stats["skipped_orphan"] = stats.get("skipped_orphan", 0) + 1
+                print(f"{progress} -> skipped (orphan commit)")
+                last_applied = commit
+                continue
+
+            replay_tip = (
+                pending.commits[-1]
+                if pending is not None and pending.commits
+                else tree_source_tip
+            )
+            if patch_parent and replay_tip and patch_parent != replay_tip:
+                if is_merge_commit(source, patch_parent):
+                    flush_pending()
+                elif is_ancestor(source, patch_parent, replay_tip):
+                    stats["skipped_branch"] = stats.get("skipped_branch", 0) + 1
+                    print(f"{progress} -> skipped (side branch)")
+                    last_applied = commit
+                    continue
+                else:
+                    flush_pending()
 
             line_count = count_patch_change_lines(patch)
             if image_ops:
@@ -433,17 +521,21 @@ class Converter:
                 line_count=line_count,
             )
             try:
-                last_applied, _, paths_renamed = self._commit_batch(
+                last_commit, _, paths_renamed = self._commit_batch(
                     source=source,
                     target=target,
                     batch=batch,
                     exclude_args=exclude_args,
                     dry_run=dry_run,
+                    replay_base=tree_source_tip,
                 )
             except GitError as exc:
                 stats["failed"] += 1
                 print(f"{progress} -> FAILED: {exc}")
                 raise
+
+            last_applied = last_commit
+            tree_source_tip = last_commit
 
             stats["applied"] += 1
             stats["paths_renamed"] += paths_renamed
@@ -485,6 +577,8 @@ class Converter:
         )
         print(f"Rename paths from replacements: {self.config.rename_paths}")
         print(f"Placeholder images: {self.config.placeholder_images}")
+        if self.config.keep:
+            print(f"Keep unchanged: {', '.join(self.config.keep)}")
         if self.config.keep_only_files:
             print("Keep only files:")
             for directory, filenames in self.config.keep_only_files.items():

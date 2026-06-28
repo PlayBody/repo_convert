@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from repo_convert.patch import _matches_excluded_path
+from repo_convert.patch import _matches_excluded_path, _matches_keep_path
 
 
 def transform_path(path: str, replacements: list[tuple[str, str]]) -> str:
@@ -15,9 +15,14 @@ def _build_path_map(
     tracked_paths: list[str],
     replacements: list[tuple[str, str]],
     exclude_globs: list[str],
+    *,
+    keep_dirs: list[str] | None = None,
 ) -> dict[str, str]:
+    keep_dirs = keep_dirs or []
     path_map: dict[str, str] = {}
     for path in tracked_paths:
+        if _matches_keep_path(path, keep_dirs):
+            continue
         if _matches_excluded_path(path, exclude_globs):
             continue
         new_path = transform_path(path, replacements)
@@ -33,8 +38,11 @@ def collect_path_renames(
     tracked_paths: list[str],
     replacements: list[tuple[str, str]],
     exclude_globs: list[str],
+    *,
+    keep_dirs: list[str] | None = None,
 ) -> list[tuple[str, str]]:
-    path_map = _build_path_map(tracked_paths, replacements, exclude_globs)
+    keep_dirs = keep_dirs or []
+    path_map = _build_path_map(tracked_paths, replacements, exclude_globs, keep_dirs=keep_dirs)
     if not path_map:
         return []
 

@@ -54,6 +54,7 @@ class Config:
     rename_paths: bool = True
     placeholder_images: bool = False
     keep_only_files: dict[str, list[str]] = field(default_factory=dict)
+    keep: list[str] = field(default_factory=list)
     tail_commits: int | None = None
     convert_from: str | None = None
     ollama: OllamaSettings | None = None
@@ -141,6 +142,7 @@ class Config:
             rename_paths=data.get("rename_paths", True),
             placeholder_images=data.get("placeholder_images", False),
             keep_only_files=data.get("keep_only_files", {}),
+            keep=_parse_keep_dirs(data.get("keep", [])),
             tail_commits=_parse_optional_positive_int(data.get("tail_commits")),
             convert_from=data.get("convert_from"),
             ollama=ollama_settings,
@@ -173,6 +175,22 @@ def _parse_authors(data: dict) -> list[Author]:
         ]
 
     raise ValueError("Config must include authors (or legacy author)")
+
+
+def _parse_keep_dirs(value: object) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError("keep must be a list of directory paths")
+    keep_dirs: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError("keep entries must be non-empty strings")
+        normalized = item.strip().replace("\\", "/")
+        if not normalized.endswith("/"):
+            normalized += "/"
+        keep_dirs.append(normalized)
+    return keep_dirs
 
 
 def _parse_optional_positive_int(value: object) -> int | None:

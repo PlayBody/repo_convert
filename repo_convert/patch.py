@@ -59,6 +59,17 @@ def _normalize_excluded_path(path: str) -> str:
     return normalized.lower()
 
 
+def _matches_keep_path(path: str, keep_dirs: list[str]) -> bool:
+    if not keep_dirs:
+        return False
+    normalized = _normalize_excluded_path(path)
+    for keep_dir in keep_dirs:
+        prefix = _normalize_excluded_path(keep_dir.rstrip("/"))
+        if normalized == prefix or normalized.startswith(prefix + "/"):
+            return True
+    return False
+
+
 def _matches_excluded_path(path: str, exclude_globs: list[str]) -> bool:
     normalized = _normalize_excluded_path(path)
     for pattern in exclude_globs:
@@ -109,7 +120,10 @@ def _submodule_transition_roots(
     commit: str,
     base_commit: str | None,
     changed_paths: list[tuple[str | None, str | None]],
+    *,
+    keep_dirs: list[str] | None = None,
 ) -> set[str]:
+    keep_dirs = keep_dirs or []
     roots: set[str] = set()
     for old_path, new_path in changed_paths:
         if old_path == ".gitmodules" or new_path == ".gitmodules":
@@ -117,6 +131,9 @@ def _submodule_transition_roots(
 
         path = new_path or old_path
         if not path:
+            continue
+
+        if _matches_keep_path(path, keep_dirs):
             continue
 
         base_type = tree_entry_type(repo, base_commit, path) if base_commit else None
@@ -376,19 +393,29 @@ def apply_replacements(text: str, replacements: list[tuple[str, str]]) -> str:
     return result
 
 
-def transform_patch_paths(patch: str, replacements: list[tuple[str, str]]) -> str:
+def transform_patch_paths(
+    patch: str,
+    replacements: list[tuple[str, str]],
+    *,
+    keep_dirs: list[str] | None = None,
+) -> str:
     if not patch.strip() or not replacements:
         return patch
 
     from repo_convert.paths import transform_path
 
+    keep_dirs = keep_dirs or []
     transformed_lines: list[str] = []
     for line in patch.splitlines(keepends=True):
         if line.startswith("diff --git "):
             parts = line.split()
             if len(parts) >= 4:
-                old_path = transform_path(parts[2][2:], replacements)
-                new_path = transform_path(parts[3][2:], replacements)
+                old_path = parts[2][2:]
+                new_path = parts[3][2:]
+                if not _matches_keep_path(old_path, keep_dirs):
+                    old_path = transform_path(old_path, replacements)
+                if not _matches_keep_path(new_path, keep_dirs):
+                    new_path = transform_path(new_path, replacements)
                 transformed_lines.append(
                     f"diff --git a/{old_path} b/{new_path}\n"
                 )
@@ -396,17 +423,21 @@ def transform_patch_paths(patch: str, replacements: list[tuple[str, str]]) -> st
         if line.startswith("--- ") or line.startswith("+++ "):
             prefix = line[:4]
             path = line[4:].strip()
-            if path == "/dev/null":
+            if path == "/dev/null" or _matches_keep_path(path, keep_dirs):
                 transformed_lines.append(line)
             else:
                 transformed_lines.append(f"{prefix}{transform_path(path, replacements)}\n")
             continue
         if line.startswith("rename from "):
-            path = transform_path(line[len("rename from ") :].strip(), replacements)
+            path = line[len("rename from ") :].strip()
+            if not _matches_keep_path(path, keep_dirs):
+                path = transform_path(path, replacements)
             transformed_lines.append(f"rename from {path}\n")
             continue
         if line.startswith("rename to "):
-            path = transform_path(line[len("rename to ") :].strip(), replacements)
+            path = line[len("rename to ") :].strip()
+            if not _matches_keep_path(path, keep_dirs):
+                path = transform_path(path, replacements)
             transformed_lines.append(f"rename to {path}\n")
             continue
         transformed_lines.append(line)
@@ -417,26 +448,39 @@ def transform_patch(
     patch: str,
     replacements: list[tuple[str, str]],
     exclude_globs: list[str],
+    *,
+    keep_dirs: list[str] | None = None,
 ) -> str:
     filtered = filter_patch(patch, exclude_globs)
     if not filtered.strip():
         return ""
 
+    keep_dirs = keep_dirs or []
     sections: list[str] = []
     for section in split_patch_sections(filtered):
-        if BINARY_RE.search(section):
+        path = _section_path(section)
+        if path and _matches_keep_path(path, keep_dirs):
+            sections.append(section)
+        elif BINARY_RE.search(section):
             sections.append(section)
         else:
             sections.append(apply_replacements(section, replacements))
-    return transform_patch_paths("".join(sections), replacements)
+    return transform_patch_paths("".join(sections), replacements, keep_dirs=keep_dirs)
 
 
-def _target_section_path(section: str, replacements: list[tuple[str, str]]) -> str | None:
+def _target_section_path(
+    section: str,
+    replacements: list[tuple[str, str]],
+    *,
+    keep_dirs: list[str] | None = None,
+) -> str | None:
     from repo_convert.paths import transform_path
 
     path = _section_path(section)
     if not path:
         return None
+    if keep_dirs and _matches_keep_path(path, keep_dirs):
+        return path
     return transform_path(path, replacements)
 
 
@@ -451,16 +495,26 @@ def _image_patch_op(section: str) -> str:
 def neutralize_image_binary_patches(
     patch: str,
     replacements: list[tuple[str, str]],
+    *,
+    keep_dirs: list[str] | None = None,
 ) -> tuple[str, list[tuple[str, str]]]:
     from repo_convert.images import is_image_path
 
     if not patch.strip():
         return "", []
 
+    keep_dirs = keep_dirs or []
     image_ops: list[tuple[str, str]] = []
     kept_sections: list[str] = []
     for section in split_patch_sections(patch):
-        target_path = _target_section_path(section, replacements)
+        target_path = _target_section_path(
+            section,
+            replacements,
+            keep_dirs=keep_dirs,
+        )
+        if target_path and _matches_keep_path(target_path, keep_dirs):
+            kept_sections.append(section)
+            continue
         if BINARY_RE.search(section):
             if target_path and is_image_path(target_path):
                 image_ops.append((target_path, _image_patch_op(section)))
@@ -483,10 +537,17 @@ def prepare_commit_patch(
     *,
     remove_comments: bool = False,
     placeholder_images: bool = False,
+    keep_dirs: list[str] | None = None,
 ) -> tuple[str, list[tuple[str, str]]]:
+    keep_dirs = keep_dirs or []
     raw_patch = get_commit_patch(repo, commit, base_commit, exclude_args)
     if not remove_comments:
-        patch = transform_patch(raw_patch, replacements, exclude_globs)
+        patch = transform_patch(
+            raw_patch,
+            replacements,
+            exclude_globs,
+            keep_dirs=keep_dirs,
+        )
     else:
         patch = build_comment_aware_patch(
             repo,
@@ -496,10 +557,15 @@ def prepare_commit_patch(
             replacements,
             exclude_globs,
             raw_patch,
+            keep_dirs=keep_dirs,
         )
 
     if placeholder_images:
-        return neutralize_image_binary_patches(patch, replacements)
+        return neutralize_image_binary_patches(
+            patch,
+            replacements,
+            keep_dirs=keep_dirs,
+        )
     return patch, []
 
 
@@ -511,7 +577,10 @@ def build_comment_aware_patch(
     replacements: list[tuple[str, str]],
     exclude_globs: list[str],
     raw_patch: str,
+    *,
+    keep_dirs: list[str] | None = None,
 ) -> str:
+    keep_dirs = keep_dirs or []
     filtered_raw = filter_patch(raw_patch, exclude_globs)
     raw_sections = {
         _section_path(section): section
@@ -520,15 +589,47 @@ def build_comment_aware_patch(
     }
 
     changed_paths = list_changed_paths(repo, commit, base_commit, exclude_args)
+    active_paths = [
+        pair
+        for pair in changed_paths
+        if not any(
+            _matches_excluded_path(path, exclude_globs)
+            for path in (pair[0], pair[1])
+            if path
+        )
+    ]
+    if active_paths and all(
+        _matches_keep_path(old_path or new_path or "", keep_dirs)
+        or _matches_keep_path(new_path or old_path or "", keep_dirs)
+        for old_path, new_path in active_paths
+    ):
+        return filter_patch(raw_patch, exclude_globs)
+
     submodule_roots = _submodule_transition_roots(
         repo,
         commit,
         base_commit,
         changed_paths,
+        keep_dirs=keep_dirs,
     )
 
     sections: list[str] = []
     for old_path, new_path in changed_paths:
+        rel_paths = {path for path in (old_path, new_path) if path}
+        if any(_matches_excluded_path(path, exclude_globs) for path in rel_paths):
+            continue
+
+        output_path = new_path or old_path
+        if output_path and any(_matches_keep_path(path, keep_dirs) for path in rel_paths):
+            section = (
+                raw_sections.get(output_path)
+                or (old_path and raw_sections.get(old_path))
+                or (new_path and raw_sections.get(new_path))
+            )
+            if section:
+                sections.append(section)
+            continue
+
         if _skip_changed_path(
             repo,
             commit,
@@ -537,10 +638,6 @@ def build_comment_aware_patch(
             new_path,
             submodule_roots,
         ):
-            continue
-
-        rel_paths = {path for path in (old_path, new_path) if path}
-        if any(_matches_excluded_path(path, exclude_globs) for path in rel_paths):
             continue
 
         if old_path and new_path and old_path != new_path:
@@ -554,6 +651,7 @@ def build_comment_aware_patch(
                     None,
                     replacements,
                     raw_sections,
+                    keep_dirs=keep_dirs,
                 )
             )
             sections.extend(
@@ -566,11 +664,11 @@ def build_comment_aware_patch(
                     new_path,
                     replacements,
                     raw_sections,
+                    keep_dirs=keep_dirs,
                 )
             )
             continue
 
-        output_path = new_path or old_path
         if not output_path:
             continue
 
@@ -586,10 +684,11 @@ def build_comment_aware_patch(
                 read_new,
                 replacements,
                 raw_sections,
+                keep_dirs=keep_dirs,
             )
         )
 
-    return transform_patch_paths("".join(sections), replacements)
+    return transform_patch_paths("".join(sections), replacements, keep_dirs=keep_dirs)
 
 
 def _build_file_diffs(
@@ -601,7 +700,14 @@ def _build_file_diffs(
     new_read_path: str | None,
     replacements: list[tuple[str, str]],
     raw_sections: dict[str, str],
+    *,
+    keep_dirs: list[str] | None = None,
 ) -> list[str]:
+    keep_dirs = keep_dirs or []
+    if _matches_keep_path(diff_path, keep_dirs):
+        section = raw_sections.get(diff_path)
+        return [section] if section else []
+
     old_blob = (
         read_file_at_commit(repo, base_commit, old_read_path)
         if base_commit and old_read_path
@@ -617,7 +723,7 @@ def _build_file_diffs(
         section = raw_sections.get(diff_path)
         if section:
             transformed = apply_replacements(section, replacements)
-            return [transform_patch_paths(transformed, replacements)]
+            return [transform_patch_paths(transformed, replacements, keep_dirs=keep_dirs)]
         return []
 
     old_text = _transform_file_text(
@@ -665,6 +771,7 @@ def _transform_file_text(
     if data is None:
         return ""
     text = data.decode("utf-8", errors="replace")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = apply_replacements(text, replacements)
     return strip_comments_from_file(text, rel_path)
 
