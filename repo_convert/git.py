@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tarfile
+import io
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -116,6 +119,83 @@ def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
         capture_output=True,
     )
     return result.returncode == 0
+
+
+def list_tree_blobs(repo: Path, commit: str) -> list[tuple[str, str]]:
+    output = run_git(repo, ["ls-tree", "-r", commit])
+    blobs: list[tuple[str, str]] = []
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        tab_parts = line.split("\t", 1)
+        if len(tab_parts) == 2:
+            meta, path = tab_parts
+            mode_type_obj = meta.split()
+            if len(mode_type_obj) >= 3 and mode_type_obj[1] == "blob":
+                blobs.append((path, mode_type_obj[2]))
+            continue
+        parts = line.split(None, 3)
+        if len(parts) >= 4 and parts[1] == "blob":
+            blobs.append((parts[3], parts[2]))
+    return blobs
+
+
+def read_objects_batch(repo: Path, object_ids: list[str]) -> dict[str, bytes]:
+    if not object_ids:
+        return {}
+
+    unique_ids = list(dict.fromkeys(object_ids))
+    request = "".join(f"{object_id}\n" for object_id in unique_ids).encode()
+    result = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "--batch"],
+        input=request,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        stderr = result.stderr.decode("utf-8", errors="replace").strip()
+        raise GitError(f"git cat-file --batch failed: {stderr}")
+
+    contents: dict[str, bytes] = {}
+    pos = 0
+    stdout = result.stdout
+    while pos < len(stdout):
+        newline = stdout.find(b"\n", pos)
+        if newline == -1:
+            break
+        header = stdout[pos:newline].decode("ascii", errors="replace")
+        pos = newline + 1
+        parts = header.split()
+        if len(parts) < 3:
+            continue
+        object_id = parts[0]
+        obj_type = parts[1]
+        if obj_type == "missing":
+            continue
+        size = int(parts[2])
+        contents[object_id] = stdout[pos : pos + size]
+        pos += size
+    return contents
+
+
+def extract_source_tree_prefix(
+    source: Path,
+    commit: str,
+    prefix: str,
+    target: Path,
+) -> None:
+    prefix = prefix.rstrip("/")
+    archive = subprocess.run(
+        ["git", "-C", str(source), "archive", "--format=tar", commit, prefix],
+        capture_output=True,
+        check=False,
+    )
+    if archive.returncode != 0:
+        stderr = archive.stderr.decode("utf-8", errors="replace").strip()
+        raise GitError(f"git archive failed for {prefix}: {stderr}")
+    if not archive.stdout:
+        return
+    with tarfile.open(fileobj=io.BytesIO(archive.stdout), mode="r:") as tar:
+        tar.extractall(path=target, filter="data")
 
 
 def read_file_at_commit(repo: Path, commit: str, rel_path: str) -> bytes | None:
@@ -408,18 +488,35 @@ def materialize_source_commit_tree(
     from repo_convert.paths import transform_path, trim_keep_only_files
 
     keep_dirs = keep_dirs or []
-
-    output = run_git(source, ["ls-tree", "-r", "--name-only", base_commit])
-    rel_paths = [line.strip() for line in output.splitlines() if line.strip()]
+    blobs = list_tree_blobs(source, base_commit)
     expected_paths: set[str] = set()
+    archive_paths: set[str] = set()
 
-    for rel_path in rel_paths:
+    for keep_dir in keep_dirs:
+        extract_source_tree_prefix(source, base_commit, keep_dir, target)
+        prefix = keep_dir.rstrip("/")
+        for rel_path, _ in blobs:
+            if rel_path == prefix or rel_path.startswith(f"{prefix}/"):
+                archive_paths.add(rel_path)
+                expected_paths.add(rel_path)
+
+    transform_items: list[tuple[str, str]] = []
+    for rel_path, object_id in blobs:
+        if rel_path in archive_paths:
+            continue
         if _matches_excluded_path(rel_path, exclude_globs):
             continue
-        if tree_entry_type(source, base_commit, rel_path) != "blob":
+        if _matches_keep_path(rel_path, keep_dirs):
+            expected_paths.add(rel_path)
+            transform_items.append((rel_path, object_id))
             continue
+        transform_items.append((rel_path, object_id))
 
-        data = read_file_at_commit(source, base_commit, rel_path)
+    object_ids = [object_id for _, object_id in transform_items]
+    blob_data = read_objects_batch(source, object_ids)
+
+    for rel_path, object_id in transform_items:
+        data = blob_data.get(object_id)
         if data is None:
             continue
 
@@ -453,6 +550,18 @@ def materialize_source_commit_tree(
         trim_keep_only_files(target, keep_only_files, replacements)
 
 
+def materialize_keep_dirs_at_commit(
+    target: Path,
+    source: Path,
+    commit: str,
+    keep_dirs: list[str],
+) -> None:
+    for keep_dir in keep_dirs:
+        prefix = keep_dir.rstrip("/")
+        extract_source_tree_prefix(source, commit, prefix, target)
+        run_git(target, ["add", "--", prefix])
+
+
 def sync_target_worktree_from_source(
     target: Path,
     source: Path,
@@ -464,9 +573,10 @@ def sync_target_worktree_from_source(
     remove_comments: bool = False,
     placeholder_images: bool = False,
     keep_dirs: list[str] | None = None,
-) -> None:
+) -> float:
     if target_has_commits(target):
         run_git(target, ["reset", "--hard", "HEAD"])
+    started = time.perf_counter()
     materialize_source_commit_tree(
         target,
         source,
@@ -479,6 +589,7 @@ def sync_target_worktree_from_source(
         keep_dirs=keep_dirs,
         clear_extra_tracked=True,
     )
+    return time.perf_counter() - started
 
 
 def bootstrap_target_from_source(

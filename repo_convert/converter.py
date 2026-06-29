@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from repo_convert.git import (
     optimize_repo,
     rename_tracked_paths,
     resolve_commit_index,
+    materialize_keep_dirs_at_commit,
     sync_target_worktree_from_source,
     target_has_commits,
 )
@@ -40,9 +42,14 @@ from repo_convert.patch import (
     apply_replacements,
     count_patch_change_lines,
     prepare_commit_patch,
+    patch_only_touches_keep,
     _matches_keep_path,
 )
 from repo_convert.images import apply_image_patch_ops, replace_staged_images
+
+
+def _elapsed_suffix(started_at: float) -> str:
+    return f" ({time.perf_counter() - started_at:.2f}s)"
 
 
 @dataclass
@@ -189,6 +196,7 @@ class Converter:
         dry_run: bool,
         replay_base: str | None = None,
     ) -> tuple[str, str, int]:
+        batch_started = time.perf_counter()
         last_commit = batch.commits[-1]
         if dry_run:
             patch_parts: list[str] = []
@@ -219,6 +227,7 @@ class Converter:
             print(
                 f"{progress} -> dry-run "
                 f"({file_count} file(s), {line_count} line(s), {author.name})"
+                f"{_elapsed_suffix(batch_started)}"
             )
             return last_commit, progress, 0
 
@@ -228,7 +237,7 @@ class Converter:
             patch_base = first_parent(source, commit)
             if patch_base and patch_base != running_base:
                 if is_merge_commit(source, patch_base):
-                    sync_target_worktree_from_source(
+                    sync_seconds = sync_target_worktree_from_source(
                         target,
                         source,
                         patch_base,
@@ -239,11 +248,16 @@ class Converter:
                         placeholder_images=self.config.placeholder_images,
                         keep_dirs=self.config.keep,
                     )
+                    if sync_seconds >= 1.0:
+                        print(
+                            f"  synced worktree to {patch_base[:8]} "
+                            f"({sync_seconds:.2f}s)"
+                        )
                 elif running_base and is_ancestor(source, patch_base, running_base):
                     running_base = commit
                     continue
                 else:
-                    sync_target_worktree_from_source(
+                    sync_seconds = sync_target_worktree_from_source(
                         target,
                         source,
                         patch_base,
@@ -254,6 +268,11 @@ class Converter:
                         placeholder_images=self.config.placeholder_images,
                         keep_dirs=self.config.keep,
                     )
+                    if sync_seconds >= 1.0:
+                        print(
+                            f"  synced worktree to {patch_base[:8]} "
+                            f"({sync_seconds:.2f}s)"
+                        )
 
             if index < len(batch.patches):
                 patch, image_ops = batch.patches[index]
@@ -261,15 +280,28 @@ class Converter:
                 patch, image_ops = self._prepare_patch(source, commit, exclude_args)
             if not patch.strip() and not image_ops:
                 continue
-            apply_patch(
-                target,
-                patch,
-                keep_only_files=self.config.keep_only_files,
-                replacements=self.config.replacements,
-            )
-            if self.config.placeholder_images:
-                images_replaced += apply_image_patch_ops(target, image_ops)
-                images_replaced += replace_staged_images(target)
+            if (
+                self.config.keep
+                and patch.strip()
+                and not image_ops
+                and patch_only_touches_keep(patch, self.config.keep)
+            ):
+                materialize_keep_dirs_at_commit(
+                    target,
+                    source,
+                    commit,
+                    self.config.keep,
+                )
+            else:
+                apply_patch(
+                    target,
+                    patch,
+                    keep_only_files=self.config.keep_only_files,
+                    replacements=self.config.replacements,
+                )
+                if self.config.placeholder_images:
+                    images_replaced += apply_image_patch_ops(target, image_ops)
+                    images_replaced += replace_staged_images(target)
             running_base = commit
 
         message = self._combine_messages(batch.subjects, dry_run=dry_run)
@@ -289,7 +321,10 @@ class Converter:
         paths_renamed = self._rename_matching_paths(target)
         files_trimmed = self._trim_keep_only_files(target)
         if not has_staged_changes(target):
-            print(f"{progress} -> skipped (no applicable changes)")
+            print(
+                f"{progress} -> skipped (no applicable changes)"
+                f"{_elapsed_suffix(batch_started)}"
+            )
             return last_commit, progress, paths_renamed
 
         create_commit(
@@ -299,7 +334,7 @@ class Converter:
             author.email,
             commit_date,
         )
-        print(f"{progress} -> committed ({author.name})")
+        print(f"{progress} -> committed ({author.name}){_elapsed_suffix(batch_started)}")
         if paths_renamed:
             print(f"  renamed {paths_renamed} path(s)")
         if files_trimmed:
@@ -367,7 +402,7 @@ class Converter:
                     "Aligning target tree with source commit "
                     f"{last_applied[:8]} before resume..."
                 )
-                sync_target_worktree_from_source(
+                sync_seconds = sync_target_worktree_from_source(
                     target,
                     source,
                     last_applied,
@@ -378,6 +413,7 @@ class Converter:
                     placeholder_images=self.config.placeholder_images,
                     keep_dirs=self.config.keep,
                 )
+                print(f"  alignment finished ({sync_seconds:.2f}s)")
         else:
             commits = all_commits
         if limit is not None:
@@ -426,6 +462,7 @@ class Converter:
             pending = None
 
         for index, commit in enumerate(commits, start=1):
+            commit_started = time.perf_counter()
             info = commit_info(source, commit)
             patch, image_ops = self._prepare_patch(source, commit, exclude_args)
 
@@ -437,7 +474,7 @@ class Converter:
 
             if not patch.strip() and not image_ops:
                 stats["skipped_empty"] += 1
-                print(f"{progress} -> skipped (no code changes)")
+                print(f"{progress} -> skipped (no code changes){_elapsed_suffix(commit_started)}")
                 last_applied = commit
                 if tree_source_tip is None:
                     tree_source_tip = commit
@@ -446,7 +483,7 @@ class Converter:
             patch_parent = first_parent(source, commit)
             if patch_parent is None and tree_source_tip is not None:
                 stats["skipped_orphan"] = stats.get("skipped_orphan", 0) + 1
-                print(f"{progress} -> skipped (orphan commit)")
+                print(f"{progress} -> skipped (orphan commit){_elapsed_suffix(commit_started)}")
                 last_applied = commit
                 continue
 
@@ -460,7 +497,7 @@ class Converter:
                     flush_pending()
                 elif is_ancestor(source, patch_parent, replay_tip):
                     stats["skipped_branch"] = stats.get("skipped_branch", 0) + 1
-                    print(f"{progress} -> skipped (side branch)")
+                    print(f"{progress} -> skipped (side branch){_elapsed_suffix(commit_started)}")
                     last_applied = commit
                     continue
                 else:
@@ -487,7 +524,7 @@ class Converter:
                 queue_note = "rename, " if rename_subject else ""
                 print(
                     f"{progress} -> queued ({queue_note}{line_count} lines, "
-                    f"batch {pending.line_count}/{combine_threshold})"
+                    f"batch {pending.line_count}/{combine_threshold}){_elapsed_suffix(commit_started)}"
                 )
                 if pending.line_count >= combine_threshold:
                     flush_pending()
@@ -513,7 +550,7 @@ class Converter:
                 )
             except GitError as exc:
                 stats["failed"] += 1
-                print(f"{progress} -> FAILED: {exc}")
+                print(f"{progress} -> FAILED: {exc}{_elapsed_suffix(commit_started)}")
                 raise
 
             last_applied = last_commit

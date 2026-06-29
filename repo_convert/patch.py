@@ -444,6 +444,17 @@ def transform_patch_paths(
     return "".join(transformed_lines)
 
 
+def _join_patch_sections(sections: list[str]) -> str:
+    normalized: list[str] = []
+    for section in sections:
+        if not section.strip():
+            continue
+        if not section.endswith("\n"):
+            section += "\n"
+        normalized.append(section)
+    return "".join(normalized)
+
+
 def transform_patch(
     patch: str,
     replacements: list[tuple[str, str]],
@@ -465,7 +476,7 @@ def transform_patch(
             sections.append(section)
         else:
             sections.append(apply_replacements(section, replacements))
-    return transform_patch_paths("".join(sections), replacements, keep_dirs=keep_dirs)
+    return transform_patch_paths(_join_patch_sections(sections), replacements, keep_dirs=keep_dirs)
 
 
 def _target_section_path(
@@ -525,6 +536,18 @@ def neutralize_image_binary_patches(
         kept_sections.append(section)
 
     return "".join(kept_sections), image_ops
+
+
+def patch_only_touches_keep(patch: str, keep_dirs: list[str]) -> bool:
+    if not patch.strip() or not keep_dirs:
+        return False
+    for section in split_patch_sections(patch):
+        path = _section_path(section)
+        if not path:
+            continue
+        if not _matches_keep_path(path, keep_dirs):
+            return False
+    return True
 
 
 def _get_raw_section(filtered_raw: str, path: str) -> str | None:
@@ -744,7 +767,7 @@ def build_comment_aware_patch(
                 )
             )
 
-    return transform_patch_paths("".join(sections), replacements, keep_dirs=keep_dirs)
+    return transform_patch_paths(_join_patch_sections(sections), replacements, keep_dirs=keep_dirs)
 
 
 def _build_file_diffs(
