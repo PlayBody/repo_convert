@@ -346,8 +346,10 @@ def ensure_main_branch(repo: Path) -> None:
 
 
 def list_tracked_files(repo: Path) -> list[str]:
-    output = run_git(repo, ["ls-files"])
-    return [line.strip() for line in output.splitlines() if line.strip()]
+    output = run_git(repo, ["ls-files", "-z"])
+    if not output:
+        return []
+    return [path for path in output.split("\0") if path]
 
 
 def is_tracked(repo: Path, path: str) -> bool:
